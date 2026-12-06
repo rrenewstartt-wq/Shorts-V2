@@ -234,6 +234,12 @@ def evaluate_hook_gate_1a(
                 json.dumps([c.model_dump() for c in candidates], ensure_ascii=False, indent=2),
                 encoding="utf-8",
             )
+    else:
+        hooks_file.parent.mkdir(parents=True, exist_ok=True)
+        hooks_file.write_text(
+            json.dumps([c.model_dump() for c in candidates], ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
 
     corpus = load_viral_corpus(cfg)
     rankings: list[dict[str, Any]] = []
