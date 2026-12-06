@@ -54,7 +54,7 @@ def publish_episode_to_gdrive(
             )
             continue
 
-        cmd = [gdrive_bin, "files", "upload", str(path)]  # type: ignore[list-item]
+        cmd = [gdrive_bin, "mutate", "upload", str(path)]  # type: ignore[list-item]
         if folder_id:
             cmd.extend(["--parent", folder_id])
         proc = subprocess.run(cmd, capture_output=True, text=True)

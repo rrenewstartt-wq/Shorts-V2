@@ -27,5 +27,6 @@ models/
 *.wav
 
 # Keep documentation inside asset/voice folders
+voices/*/
 !assets/**/README.md
 !voices/README.md
