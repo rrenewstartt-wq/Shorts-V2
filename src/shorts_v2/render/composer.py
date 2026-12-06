@@ -78,6 +78,7 @@ class ShortsComposer:
             target_dur=total_dur,
             output_mp4=video_bed_mp4,
             work_dir=render_dir,
+            beat_windows=beat_windows,
         )
 
         # 3) Render per-beat RGBA Pillow overlay PNGs (banner + speaker caption + callouts/badges)
@@ -153,18 +154,33 @@ class ShortsComposer:
         target_dur: float,
         output_mp4: Path,
         work_dir: Path,
+        beat_windows: list[tuple[Beat, float, float]] | None = None,
     ) -> Path:
-        """Build an unbroken 30fps moving video track (Act 1 full real-time play + Act 2 zoomed slow-mo replay)."""
+        """Build an unbroken 30fps moving video track (Act 1 full play + Act 2 narration-synced zoomed replay)."""
         fps = self.cfg.render.fps
         src_dur = max(0.5, source_probe.duration_sec)
         stage_w = self.theme.width
         stage_h = self.theme.stage_height
         stage_y = self.theme.stage_y
 
-        # Locate climax beat for smart zoomed instant-replay framing if target_dur > src_dur
-        climax_beat = next(
-            (b for b in plan.beats if b.phase == BeatPhase.CLIMAX),
-            plan.beats[len(plan.beats) // 2] if plan.beats else None,
+        # Detect explicit Act 2 replay boundary (first beat whose source_start jumps backwards)
+        replay_entry: tuple[Beat, float, float] | None = None
+        if beat_windows and len(beat_windows) >= 2:
+            for idx in range(1, len(beat_windows)):
+                prev_b = beat_windows[idx - 1][0]
+                cur_b, cur_s, cur_e = beat_windows[idx]
+                if cur_b.source_start < prev_b.source_start - 0.25:
+                    replay_entry = (cur_b, cur_s, cur_e)
+                    break
+
+        # Locate climax/replay beat for smart zoomed instant-replay framing if target_dur > src_dur
+        climax_beat = (
+            replay_entry[0]
+            if replay_entry is not None
+            else next(
+                (b for b in plan.beats if b.phase == BeatPhase.CLIMAX),
+                plan.beats[len(plan.beats) // 2] if plan.beats else None,
+            )
         )
         climax_fx = (
             next(
@@ -203,42 +219,62 @@ class ShortsComposer:
             )
             covered += act1_end / speed1
         else:
-            # Act 1: Unbroken 1.0x real-time playthrough first!
+            # Act 1: Align Act 1 end cleanly with the explicit Act 2 replay beat start when within smooth speed bounds [0.70..1.18]
+            speed1 = 1.0
+            if replay_entry is not None:
+                act1_target = replay_entry[1]
+                if act1_target >= 2.0:
+                    ideal_s1 = act1_end / act1_target
+                    if 0.70 <= ideal_s1 <= 1.18:
+                        speed1 = round(ideal_s1, 4)
+
             acts.append(
                 {
                     "start": 0.0,
                     "end": act1_end,
-                    "speed": 1.0,
+                    "speed": speed1,
                     "zoom": 1.0,
                     "tx": 0.5,
                     "ty": 0.5,
-                    "blend": 0.0,
+                    "blend": 1.0 if speed1 < 0.96 else 0.0,
                 }
             )
-            covered += act1_end
+            covered += act1_end / speed1
 
             # Act 2: Smooth zoomed blended slow-mo instant replay focused on the climax/twist window.
-            # Size the replay window so that whenever possible, Act 2 spans the entire remainder cleanly
-            # with just ONE crisp editorial cut (Real-time Play -> Zoomed Slow-Mo Replay).
             remaining = max(1.0, target_dur - covered)
-            rep_speed = 0.72
-            needed_src = (remaining + 0.35) * rep_speed
-
-            if climax_beat is not None:
-                ideal_start = max(0.0, climax_beat.source_start - 1.4)
-                ideal_end = min(act1_end, max(climax_beat.source_end + 3.0, ideal_start + needed_src))
-                # If we hit act1_end and still need more footage, pull rep_start earlier cleanly
-                if ideal_end - ideal_start < needed_src:
-                    ideal_start = max(0.0, ideal_end - needed_src)
-                rep_start = round(ideal_start, 3)
-                rep_end = round(ideal_end, 3)
+            if replay_entry is not None and beat_windows:
+                replay_beats = [b for b, s, _ in beat_windows if s >= replay_entry[1] - 0.01]
+                rep_start = round(max(0.0, replay_beats[0].source_start), 3)
+                rep_end = round(min(act1_end, max(b.source_end for b in replay_beats)), 3)
+                if rep_end - rep_start >= 2.0:
+                    rep_speed = round(max(0.55, min(0.90, (rep_end - rep_start) / (remaining + 0.15))), 4)
+                    needed_src = (remaining + 0.20) * rep_speed
+                    if rep_end - rep_start < needed_src:
+                        rep_end = round(min(act1_end, rep_start + needed_src), 3)
+                    if rep_end - rep_start < needed_src:
+                        rep_start = round(max(0.0, rep_end - needed_src), 3)
+                else:
+                    rep_speed = 0.72
+                    rep_start = 0.0
+                    rep_end = act1_end
             else:
-                rep_start = round(max(0.0, act1_end - needed_src), 3)
-                rep_end = act1_end
+                rep_speed = 0.72
+                needed_src = (remaining + 0.35) * rep_speed
+                if climax_beat is not None:
+                    ideal_start = max(0.0, climax_beat.source_start - 1.4)
+                    ideal_end = min(act1_end, max(climax_beat.source_end + 3.0, ideal_start + needed_src))
+                    if ideal_end - ideal_start < needed_src:
+                        ideal_start = max(0.0, ideal_end - needed_src)
+                    rep_start = round(ideal_start, 3)
+                    rep_end = round(ideal_end, 3)
+                else:
+                    rep_start = round(max(0.0, act1_end - needed_src), 3)
+                    rep_end = act1_end
 
-            if rep_end - rep_start < 2.5:
-                rep_start = 0.0
-                rep_end = act1_end
+                if rep_end - rep_start < 2.5:
+                    rep_start = 0.0
+                    rep_end = act1_end
 
             acts.append(
                 {
