@@ -172,3 +172,25 @@ def test_silence_trim_removes_leading_and_trailing_dead_air(tmp_path: Path) -> N
     dur = master_narration_wav(raw_wav, trimmed_wav, sample_rate=sr, trim_silence=True)
     assert 0.95 <= dur <= 1.35
 
+
+def test_sanitize_korean_tts_text() -> None:
+    from shorts_v2.voice.engine import sanitize_korean_tts_text
+
+    assert (
+        sanitize_korean_tts_text("창문 열었으면 바로 연차 각ㅋㅋ 여러분은 이 다리 건널 수 있나요?")
+        == "창문 열었으면 바로 연차 각. 여러분은 이 다리 건널 수 있나요?"
+    )
+    assert (
+        sanitize_korean_tts_text("결국 샤워실에 갇히자 나라 잃은 눈빛으로 째려봅니다ㅋㅋ")
+        == "결국 샤워실에 갇히자 나라 잃은 눈빛으로 째려봅니다"
+    )
+    assert (
+        sanitize_korean_tts_text("제발 창문 닫혀있어라;;")
+        == "제발 창문 닫혀있어라"
+    )
+    assert (
+        sanitize_korean_tts_text("더러운 흙탕물은 천국인데 따뜻한 샤워기 물은 지옥 취급하네요!")
+        == "더러운 흙탕물은 천국인데 따뜻한 샤워기 물은 지옥 취급하네요!"
+    )
+
+

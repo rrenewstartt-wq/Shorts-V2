@@ -27,6 +27,7 @@ from shorts_v2.harness.jev_questions import (
     VIDEO_THRESHOLDS,
     VIDEO_WEIGHTS,
 )
+from shorts_v2.harness.korean_lint import lint_korean_script, lint_korean_text
 from shorts_v2.harness.state import file_sha256, utc_now_iso
 from shorts_v2.models import EffectType, EpisodePlan
 
@@ -73,11 +74,13 @@ class ScriptGateReport(BaseModel):
     script_jev_95_score: float
     want_to_watch_prob: float
     zero_dry_prob: float
+    native_intuition_prob: float = 1.0
     zero_boring_filler_prob: float
     h2h_avg_prefer_watch_win_pct: float
     watch_verdict_binary: str
     passed_95: bool
     scorer_scores: dict[str, dict[str, float]] = Field(default_factory=dict)
+    localization_lint_issues: list[str] = Field(default_factory=list)
     failures: list[str] = Field(default_factory=list)
     rewrite_priorities: list[dict[str, Any]] = Field(default_factory=list)
     usage: dict[str, int] = Field(default_factory=dict)
@@ -96,6 +99,7 @@ class VideoGateReport(BaseModel):
     watch_desire_score: float
     zero_glitches_score: float
     transformative_fx_score: float
+    zero_foreign_text_prob: float = 1.0
     want_to_watch_prob: float
     watch_verdict_binary: str
     passed_95: bool
@@ -329,6 +333,14 @@ def evaluate_hook_gate_1a(
 
     verdict = "보고 싶다" if winner["want_to_watch_prob"] >= HOOK_THRESHOLDS["min_want_to_watch_prob"] else "보기 싫다"
     failures: list[str] = []
+    winner_lint = lint_korean_text(
+        f"{winner['line1']} {winner['line2']} {winner['opening_hook']}",
+        location="gate_1a_winner",
+    )
+    if not winner_lint.passed:
+        verdict = "보기 싫다"
+        for iss in winner_lint.issues:
+            failures.append(f"한국어 직역·번역투 차단({iss.matched_text}): {iss.remediation}")
     if len(candidates) < HOOK_THRESHOLDS["min_competing_candidates"]:
         failures.append(f"경쟁 훅 후보 부족 ({len(candidates)}개 < {HOOK_THRESHOLDS['min_competing_candidates']}개)")
     if hook_95 < HOOK_THRESHOLDS["min_parity_score"]:
@@ -403,7 +415,7 @@ def evaluate_script_gate_1b(
     cfg: AppConfig,
     offline_eval: bool = False,
 ) -> ScriptGateReport:
-    """Run 5-scorer Korean comedy/curiosity/YPP Jev evaluation + order-swapped viral H2H."""
+    """Run 5-scorer Korean comedy/curiosity/YPP Jev evaluation + anti-calque lint + order-swapped viral H2H."""
     evaluator, eval_mode = _resolve_evaluator(offline_eval)
     usage: dict[str, int] = {"input_tokens": 0, "output_tokens": 0}
     state = _plan_to_script_state(plan)
@@ -492,11 +504,34 @@ def evaluate_script_gate_1b(
 
     want_prob = round(float(ans["watch_want_to_watch"]["noul"]), 4)
     zero_dry_prob = round(float(ans["sc_not_dry_translation"]["noul"]), 4)
+    native_intuition_prob = round(float(ans["sc_korean_native_intuition"]["noul"]), 4)
     zero_filler_prob = round(float(ans["watch_zero_boring_filler"]["noul"]), 4)
-    verdict = "보고 싶다" if want_prob >= SCRIPT_THRESHOLDS["min_want_to_watch_prob"] else "보기 싫다"
+
+    # Deterministic Korean localization & anti-calque lint (hard veto on awkward English-meme calques)
+    lint_rep = lint_korean_script(plan)
+    lint_messages = [
+        f"[{iss.location}] '{iss.matched_text}': {iss.remediation}" for iss in lint_rep.issues
+    ]
+
+    verdict = (
+        "보고 싶다"
+        if (
+            want_prob >= SCRIPT_THRESHOLDS["min_want_to_watch_prob"]
+            and native_intuition_prob >= SCRIPT_THRESHOLDS["min_native_intuition_prob"]
+            and lint_rep.passed
+        )
+        else "보기 싫다"
+    )
 
     min_scorer_par = min(v["parity"] for v in scorer_scores.values())
     failures: list[str] = []
+    if not lint_rep.passed:
+        for msg in lint_messages:
+            failures.append(f"한국어 직역·번역투 차단 {msg}")
+    if native_intuition_prob < SCRIPT_THRESHOLDS["min_native_intuition_prob"]:
+        failures.append(
+            f"한국어 직관성(비직역 밈) 미달 ({native_intuition_prob:.2f} < {SCRIPT_THRESHOLDS['min_native_intuition_prob']})"
+        )
     if script_95 < SCRIPT_THRESHOLDS["min_parity_score"]:
         failures.append(f"script_jev_95_score 미달 ({script_95} < {SCRIPT_THRESHOLDS['min_parity_score']})")
     if raw_grand < SCRIPT_THRESHOLDS["min_raw_grand_score"]:
@@ -510,11 +545,15 @@ def evaluate_script_gate_1b(
     if min_scorer_par < SCRIPT_THRESHOLDS["min_scorer_parity"]:
         failures.append(f"최저 스코어러 패리티 미달 ({min_scorer_par} < {SCRIPT_THRESHOLDS['min_scorer_parity']})")
 
-    # Rank weakest individual questions for iterative rewrite loops
-    rewrite_priorities = [
+    # Rank weakest individual questions (+ prepend deterministic calque lint fixes first!)
+    rewrite_priorities: list[dict[str, Any]] = [
+        {"question_id": f"korean_lint:{iss.location}", "score": 0.0, "instruction": f"'{iss.matched_text}' → {iss.remediation}"}
+        for iss in lint_rep.issues
+    ]
+    rewrite_priorities.extend(
         {"question_id": qid, "score": score, "instruction": SCRIPT_QUESTIONS[qid]["instructions"]}
         for qid, score in sorted(q_scores.items(), key=lambda kv: kv[1])[:4]
-    ]
+    )
 
     report = ScriptGateReport(
         episode_id=plan.episode_id,
@@ -525,11 +564,13 @@ def evaluate_script_gate_1b(
         script_jev_95_score=script_95,
         want_to_watch_prob=want_prob,
         zero_dry_prob=zero_dry_prob,
+        native_intuition_prob=native_intuition_prob,
         zero_boring_filler_prob=zero_filler_prob,
         h2h_avg_prefer_watch_win_pct=h2h_avg,
         watch_verdict_binary=verdict,
         passed_95=(len(failures) == 0),
         scorer_scores=scorer_scores,
+        localization_lint_issues=lint_messages,
         failures=failures,
         rewrite_priorities=rewrite_priorities,
         usage=usage,
@@ -588,12 +629,17 @@ def evaluate_video_gate_2(
 
     raw_grand = round(raw_grand, 2)
     want_prob = round(float(ans["vq_want_to_watch_noul"]["noul"]), 4)
+    zero_foreign_text_prob = round(float(ans["vq_zero_foreign_text_leak"]["noul"]), 4)
     watch_desire_score = axis_scores["vq_watch_desire"]["raw"]
     zero_glitches_score = axis_scores["vq_zero_visual_glitches"]["raw"]
     transformative_score = axis_scores["vq_transformative_fx_craft"]["raw"]
 
     video_95 = round(min(100.0, _parity_score(raw_grand, 84.0) * (0.85 + 0.15 * want_prob)), 2)
-    verdict = "보고 싶다" if want_prob >= 0.72 else "보기 싫다"
+    verdict = (
+        "보고 싶다"
+        if (want_prob >= 0.72 and zero_foreign_text_prob >= VIDEO_THRESHOLDS["min_zero_foreign_text_prob"])
+        else "보기 싫다"
+    )
 
     min_axis_par = min(v["parity"] for v in axis_scores.values())
     failures: list[str] = []
@@ -605,6 +651,10 @@ def evaluate_video_gate_2(
         failures.append(f"시청 욕구 점수 미달 ({watch_desire_score} < {VIDEO_THRESHOLDS['min_watch_desire_score']})")
     if zero_glitches_score < VIDEO_THRESHOLDS["min_zero_glitches_score"]:
         failures.append(f"시각 결함(두부/겹침) 점수 미달 ({zero_glitches_score} < {VIDEO_THRESHOLDS['min_zero_glitches_score']})")
+    if zero_foreign_text_prob < VIDEO_THRESHOLDS["min_zero_foreign_text_prob"]:
+        failures.append(
+            f"원본 외국어 자막 블러 누수 감지 ({zero_foreign_text_prob:.2f} < {VIDEO_THRESHOLDS['min_zero_foreign_text_prob']})"
+        )
     if transformative_score < VIDEO_THRESHOLDS["min_transformative_fx_score"]:
         failures.append(f"변형 연출 점수 미달 ({transformative_score} < {VIDEO_THRESHOLDS['min_transformative_fx_score']})")
     if min_axis_par < VIDEO_THRESHOLDS["min_axis_parity"]:
@@ -626,6 +676,7 @@ def evaluate_video_gate_2(
         watch_desire_score=watch_desire_score,
         zero_glitches_score=zero_glitches_score,
         transformative_fx_score=transformative_score,
+        zero_foreign_text_prob=zero_foreign_text_prob,
         want_to_watch_prob=want_prob,
         watch_verdict_binary=verdict,
         passed_95=(len(failures) == 0),
@@ -672,13 +723,16 @@ def _render_script_md(r: ScriptGateReport) -> str:
         f"- **판정**: **{st}** · 시청자 직감: **{r.watch_verdict_binary}**",
         f"- **평가 모드 / 모델**: `{r.evaluation_mode}` / `{r.model}`",
         f"- **Script Parity 95+ 점수**: **{r.script_jev_95_score}** (원점수 {r.raw_grand_score} / 바이럴 기준 {r.ref_baseline_raw_score})",
-        f"- **보고 싶다 확률**: `{r.want_to_watch_prob:.2f}` · **비직역**: `{r.zero_dry_prob:.2f}` · **H2H 승률**: `{r.h2h_avg_prefer_watch_win_pct}%`",
+        f"- **보고 싶다 확률**: `{r.want_to_watch_prob:.2f}` · **비직역**: `{r.zero_dry_prob:.2f}` · **한국어 직관성**: `{r.native_intuition_prob:.2f}` · **H2H 승률**: `{r.h2h_avg_prefer_watch_win_pct}%`",
+        f"- **한국어 로컬라이징 린트 이슈**: `{len(r.localization_lint_issues)}건`",
         "",
         "| 스코어러 | 원점수 | 바이럴 기준 | 패리티 |",
         "|---|---:|---:|---:|",
     ]
     for name, vals in r.scorer_scores.items():
         lines.append(f"| `{name}` | {vals['raw']} | {vals['ref_baseline']} | {vals['parity']} |")
+    if r.localization_lint_issues:
+        lines.extend(["", "## 한국어 직역·번역투 차단 내역", *[f"- {m}" for m in r.localization_lint_issues]])
     if r.failures:
         lines.extend(["", "## 미달 항목", *[f"- {f}" for f in r.failures]])
     return "\n".join(lines) + "\n"
@@ -692,6 +746,7 @@ def _render_video_md(r: VideoGateReport) -> str:
         f"- **판정**: **{st}** · 시청자 직감: **{r.watch_verdict_binary}**",
         f"- **평가 모드 / 모델**: `{r.evaluation_mode}` / `{r.model}`",
         f"- **Video Parity 95+ 점수**: **{r.video_parity_95_score}** (원점수 {r.raw_grand_score})",
+        f"- **원본 외국어 자막 무누수 확률**: `{r.zero_foreign_text_prob:.2f}`",
         f"- **대상 MP4 SHA-256**: `{r.final_mp4_sha256[:16]}...`",
         "",
         "| 시각 축 | 원점수 | 패리티 |",

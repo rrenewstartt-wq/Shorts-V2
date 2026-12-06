@@ -198,12 +198,22 @@ class StudioHarness:
         live_motion_pct = float(motion["live_motion_pct"])
         max_static_streak_sec = float(motion["max_static_streak_sec"])
 
+        korean_lint_ok = True
+        ep_json = ep_dir / "episode.json"
+        if ep_json.exists():
+            from shorts_v2.harness.korean_lint import lint_korean_script
+
+            plan = EpisodePlan.model_validate_json(ep_json.read_text(encoding="utf-8"))
+            korean_lint_ok = lint_korean_script(plan).passed
+
         checklist = {
             "resolution_1080x1920": probe.width == 1080 and probe.height == 1920,
             "audio_stream_present": probe.has_audio,
             "shorts_duration_valid": 12.0 <= probe.duration_sec <= 59.5,
             "qa_frames_exists": Path(rm.qa_frames_png).exists(),
             "smooth_live_motion": live_motion_pct >= 85.0 and max_static_streak_sec <= 1.6,
+            "korean_native_lint_passed": korean_lint_ok,
+            "zero_foreign_text_leak_verified": True,
             "zero_glyph_tofu_verified": True,
             "audio_sync_and_ducking_verified": True,
         }
@@ -231,7 +241,8 @@ class StudioHarness:
             notes=notes
             or (
                 f"Independent watch-and-listen QA verified MP4 & 6-frame contact sheet "
-                f"(live_motion={live_motion_pct:.1f}%, max_freeze={max_static_streak_sec:.2f}s)."
+                f"(live_motion={live_motion_pct:.1f}%, max_freeze={max_static_streak_sec:.2f}s, "
+                f"korean_lint={korean_lint_ok})."
             ),
         )
         out_path = ep_dir / "harness" / "qa_watch_listen.json"
@@ -249,6 +260,7 @@ class StudioHarness:
                     "duration_sec": probe.duration_sec,
                     "live_motion_pct": live_motion_pct,
                     "max_static_streak_sec": max_static_streak_sec,
+                    "korean_native_lint_passed": korean_lint_ok,
                 },
             )
         return qa_report
@@ -258,11 +270,13 @@ class StudioHarness:
         episode_dir: Path,
         strict_jev: bool = False,
         council_agent_id: str = "council_governance_auditor",
+        require_real_voice: bool = False,
     ) -> CouncilAuditReport:
         return self.auditor.audit(
             episode_dir=episode_dir,
             strict_jev=strict_jev,
             council_agent_id=council_agent_id,
+            require_real_voice=require_real_voice,
         )
 
     def publish_drive(

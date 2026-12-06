@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
@@ -442,7 +443,7 @@ def _cmd_harness_jev_hook(args: argparse.Namespace) -> int:
         )
     )
     for f in rep.failures:
-        console.print(f"[red]Fail:[/red] {f}")
+        console.print(f"[red]Fail:[/red] {escape(f)}")
     return 0 if rep.passed_95 else 2
 
 
@@ -466,7 +467,7 @@ def _cmd_harness_jev_score(args: argparse.Namespace) -> int:
         table.add_row(name, f"{vals['raw']}", f"{vals['ref_baseline']}", f"{vals['parity']}")
     console.print(table)
     for f in rep.failures:
-        console.print(f"[red]Fail:[/red] {f}")
+        console.print(f"[red]Fail:[/red] {escape(f)}")
     return 0 if rep.passed_95 else 2
 
 
@@ -486,7 +487,7 @@ def _cmd_harness_jev_video(args: argparse.Namespace) -> int:
     console.print(table)
     console.print(f"MP4 SHA-256: [cyan]{rep.final_mp4_sha256[:24]}...[/cyan] (mode={rep.evaluation_mode})")
     for f in rep.failures:
-        console.print(f"[red]Fail:[/red] {f}")
+        console.print(f"[red]Fail:[/red] {escape(f)}")
     return 0 if rep.passed_95 else 2
 
 
@@ -517,7 +518,11 @@ def _cmd_harness_council(args: argparse.Namespace) -> int:
 
     cfg = load_config(args.config)
     ep_dir = Path(args.episode_dir).resolve()
-    rep = StudioHarness(cfg).audit_councils(ep_dir, strict_jev=args.strict_jev)
+    rep = StudioHarness(cfg).audit_councils(
+        ep_dir,
+        strict_jev=args.strict_jev,
+        require_real_voice=args.require_real_voice,
+    )
     color = "green" if rep.ship_ready else "red"
     table = Table(
         title=f"Shorts-V2 Council Governance Audit — [{color}]{'SHIP READY' if rep.ship_ready else 'BLOCKED'}[/{color}] "
@@ -805,6 +810,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_hcoun = h_sub.add_parser("council", help="Audit all 9 divisions, 3 Jev gates, YPP gate, QA integrity, and 5 councils")
     p_hcoun.add_argument("episode_dir")
     p_hcoun.add_argument("--strict-jev", action="store_true", help="Require live TypeSafe Jev (reject heuristic_dry_run)")
+    p_hcoun.add_argument(
+        "--require-real-voice",
+        action="store_true",
+        help="Require real VoxCPM2 / pre_recorded voice narration (block dry_run placeholder audio)",
+    )
     p_hcoun.set_defaults(func=_cmd_harness_council)
 
     p_hpub = h_sub.add_parser("publish-drive", help="Upload final Short & audit package to Google Drive")

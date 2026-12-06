@@ -166,10 +166,16 @@ def _text_quality_features(
     banner_line2: str = "",
     expected_chars: float = 145.0,
 ) -> dict[str, float]:
+    from shorts_v2.harness.korean_lint import lint_korean_text
+
     combined = f"{banner_line1} {banner_line2} {text}".strip()
     effective_chars = len(re.sub(r"\s+", "", text))
-    has_cliche = any(c in combined for c in CLICHE_OPENERS)
+    lint_rep = lint_korean_text(combined)
+    has_cliche = any(c in combined for c in CLICHE_OPENERS) or any(
+        it.category == "cliche" for it in lint_rep.issues
+    )
     has_dry = any(d in combined for d in DRY_TRANSLATION_PATTERNS)
+    has_calque = lint_rep.calque_count > 0
     drip_hits = sum(1 for m in KOREAN_DRIP_MARKERS if m in combined)
     has_question_or_exclaim = ("?" in combined) or ("!" in combined)
     has_inner_thought = "(" in text and ")" in text
@@ -187,23 +193,24 @@ def _text_quality_features(
     hook_strength += min(0.20, drip_hits * 0.05)
     if has_cliche:
         hook_strength -= 0.42
-    if has_dry:
-        hook_strength -= 0.35
+    if has_dry or has_calque:
+        hook_strength -= 0.38
 
     comedy_strength = 0.42 + min(0.42, drip_hits * 0.09)
     if has_inner_thought:
         comedy_strength += 0.12
     if has_question_or_exclaim:
         comedy_strength += 0.08
-    if has_dry or has_cliche:
-        comedy_strength -= 0.42
+    if has_dry or has_cliche or has_calque:
+        comedy_strength -= 0.45
 
     richness = min(1.0, effective_chars / max(10.0, expected_chars))
     return {
         "hook": max(0.05, min(0.98, hook_strength)),
         "comedy": max(0.05, min(0.98, comedy_strength)),
         "richness": max(0.05, min(0.98, richness)),
-        "clean_no_cliche": 0.12 if (has_cliche or has_dry) else 0.93,
+        "clean_no_cliche": 0.12 if (has_cliche or has_dry or has_calque) else 0.93,
+        "native_intuition": 0.14 if (has_calque or has_dry) else 0.94,
         "has_inner_thought": 0.94 if has_inner_thought else 0.58,
     }
 
@@ -291,9 +298,11 @@ class OfflineHeuristicEvaluator:
                     "probabilities": {"first_candidate": p1, "second_candidate": p2},
                 }
             elif qtype == "noul":
-                if "cliche" in qid or "dry" in qid or "boring" in qid:
+                if "native_intuition" in qid:
+                    answers[qid] = _noul_answer(feat["native_intuition"])
+                elif "cliche" in qid or "dry" in qid or "boring" in qid:
                     answers[qid] = _noul_answer(feat["clean_no_cliche"])
-                elif "glitch" in qid:
+                elif "foreign_text" in qid or "glitch" in qid:
                     answers[qid] = _noul_answer(0.95 if img_ok else 0.25)
                 elif "transformative" in qid:
                     val = 0.92 if (fx_count >= 2 and feat["richness"] >= 0.7 and feat["clean_no_cliche"] > 0.5) else 0.22
@@ -302,7 +311,7 @@ class OfflineHeuristicEvaluator:
                     if qa_img_path:
                         base = 0.90 if (img_ok and fx_count >= 2 and has_freeze) else 0.42
                     else:
-                        base = 0.50 * feat["hook"] + 0.35 * feat["comedy"] + 0.15 * feat["clean_no_cliche"]
+                        base = 0.45 * feat["hook"] + 0.35 * feat["comedy"] + 0.20 * min(feat["clean_no_cliche"], feat["native_intuition"])
                     answers[qid] = _noul_answer(base)
                 else:
                     answers[qid] = _noul_answer(0.85 if has_credit else 0.35)

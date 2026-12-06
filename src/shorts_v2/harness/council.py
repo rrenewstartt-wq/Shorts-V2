@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from shorts_v2.config import AppConfig
 from shorts_v2.harness.jev_gates import HookGateReport, ScriptGateReport, VideoGateReport
+from shorts_v2.harness.korean_lint import lint_korean_script
 from shorts_v2.harness.registry import COUNCILS, DIVISIONS
 from shorts_v2.harness.state import (
     CouncilSignoff,
@@ -29,7 +30,7 @@ from shorts_v2.harness.state import (
     save_state,
     utc_now_iso,
 )
-from shorts_v2.models import RenderArtifacts, YppAuditReport
+from shorts_v2.models import EpisodePlan, RenderArtifacts, YppAuditReport
 
 
 class CouncilAuditFinding(BaseModel):
@@ -42,6 +43,7 @@ class CouncilAuditReport(BaseModel):
     episode_id: str
     audited_at: str = Field(default_factory=utc_now_iso)
     strict_jev: bool = False
+    require_real_voice: bool = False
     ship_ready: bool
     live_final_mp4_sha256: str = ""
     divisions_completed: int
@@ -53,7 +55,7 @@ class CouncilAuditReport(BaseModel):
 
 
 class CouncilAuditor:
-    """Audits every division, Jev 95+ gate, YPP gate, independent QA constraint, and council."""
+    """Audits every division, Jev 95+ gate, YPP gate, localization lint, real voice, independent QA, and council."""
 
     def __init__(self, cfg: AppConfig) -> None:
         self.cfg = cfg
@@ -64,11 +66,13 @@ class CouncilAuditor:
         strict_jev: bool = False,
         council_agent_id: str = "council_governance_auditor",
         auto_approve_councils: bool = True,
+        require_real_voice: bool = False,
     ) -> CouncilAuditReport:
         ep_dir = episode_dir.resolve()
         state = load_or_init_state(ep_dir)
         findings: list[CouncilAuditFinding] = []
         warnings: list[str] = []
+        enforce_real_voice = require_real_voice or strict_jev
 
         # 1) Audit all 9 divisions + artifact existence
         div_pass: dict[str, bool] = {}
@@ -323,15 +327,70 @@ class CouncilAuditor:
                 )
             )
 
+        # 4b) Live Korean Localization & Anti-Calque Lint on episode.json (catches late manual edits too)
+        ep_json_path = ep_dir / "episode.json"
+        korean_lint_ok = True
+        if ep_json_path.exists():
+            live_plan = EpisodePlan.model_validate_json(ep_json_path.read_text(encoding="utf-8"))
+            lint_rep = lint_korean_script(live_plan)
+            korean_lint_ok = lint_rep.passed
+            if korean_lint_ok:
+                findings.append(
+                    CouncilAuditFinding(
+                        scope="gate:korean_localization_lint",
+                        passed=True,
+                        detail="한국어 자연스러움·비직역 린트 통과 (영문 밈 직역/번역투 0건)",
+                    )
+                )
+            else:
+                hits = ", ".join(f"{it.location}:'{it.matched_text}'" for it in lint_rep.issues[:4])
+                findings.append(
+                    CouncilAuditFinding(
+                        scope="gate:korean_localization_lint",
+                        passed=False,
+                        detail=f"한국어 직역·번역투 감지({len(lint_rep.issues)}건): {hits}",
+                    )
+                )
+
+        # 4c) Voice Manifest & Real VoxCPM2 Cloning Check
+        voice_manifest_path = ep_dir / "voice_manifest.json"
+        voice_real_ok = True
+        if voice_manifest_path.exists():
+            vm_raw = json.loads(voice_manifest_path.read_text(encoding="utf-8"))
+            v_backend = str(vm_raw.get("backend", "unknown"))
+            v_dur = float(vm_raw.get("total_narration_sec", 0.0))
+            is_real_voice = v_backend in ("voxcpm2_local", "voxcpm2_http", "pre_recorded")
+            if v_backend == "dry_run":
+                warnings.append(
+                    "음성 트랙이 임시 `dry_run` 오디오입니다. 실제 배포 전 VoxCPM2 본인 목소리 클로닝(`--backend voxcpm2_local` 또는 `voxcpm2_http`)을 실행하세요."
+                )
+            voice_real_ok = (not enforce_real_voice) or is_real_voice
+            findings.append(
+                CouncilAuditFinding(
+                    scope="gate:real_voice_cloning",
+                    passed=voice_real_ok,
+                    detail=f"음성 백엔드=`{v_backend}` (총 {v_dur:.2f}s, real_voice={is_real_voice}, required={enforce_real_voice})",
+                )
+            )
+        else:
+            voice_real_ok = False
+            findings.append(
+                CouncilAuditFinding(
+                    scope="gate:real_voice_cloning",
+                    passed=False,
+                    detail="음성 매니페스트(`voice_manifest.json`) 없음",
+                )
+            )
+
         # 8) Evaluate & sign off all 5 cross-team councils
         gate_map: dict[str, bool] = {
             "risk_guard": div_pass.get("01_sourcing_radar", False) and div_pass.get("02_beat_forensics", False),
             "gate_1a_hook": hook_ok,
-            "gate_1b_script": script_ok,
+            "gate_1b_script": script_ok and korean_lint_ok,
             "ypp_auditor": ypp_ok,
-            "render_integrity": render_ok,
+            "render_integrity": render_ok and voice_real_ok,
             "gate_2_video": video_ok,
-            "independent_qa_integrity": qa_integrity_ok,
+            "independent_qa_integrity": qa_integrity_ok and korean_lint_ok,
         }
 
         councils_approved = 0
@@ -373,6 +432,7 @@ class CouncilAuditor:
         report = CouncilAuditReport(
             episode_id=state.episode_id,
             strict_jev=strict_jev,
+            require_real_voice=enforce_real_voice,
             ship_ready=ship_ready,
             live_final_mp4_sha256=live_mp4_sha256,
             divisions_completed=divs_done,
@@ -399,6 +459,7 @@ def render_council_audit_md(report: CouncilAuditReport) -> str:
         f"- **독립 본부 완료**: {report.divisions_completed} / {report.divisions_total}",
         f"- **교차 심의 위원회 승인**: {report.councils_approved} / {report.councils_total}",
         f"- **Strict Live-Jev 모드**: `{report.strict_jev}`",
+        f"- **실음성(VoxCPM2) 강제 모드**: `{report.require_real_voice}`",
         f"- **Live Final MP4 SHA-256**: `{report.live_final_mp4_sha256 or 'N/A'}`",
         "",
         "| 감사 범위 | 판정 | 상세 |",

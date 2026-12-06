@@ -85,11 +85,12 @@ HOOK_QUESTIONS: dict[str, dict[str, Any]] = {
         "type": "noul",
         "instructions": (
             "Are `top_banner` and `opening_hook` completely free of greetings ('안녕하세요'), "
-            "cliche begging ('구독과 좋아요'), and dry documentary-style literal translation?"
+            "cliche begging ('구독과 좋아요'), stiff literal translation, and awkward English-meme calques "
+            "(phrases that only make sense if you know the English pun, like '가로 물/세로 물')?"
         ),
         "criteria": {
-            "true": "Starts straight in the middle of the fun/irony in vivid spoken Korean with zero greetings or dry translation phrasing.",
-            "false": "Contains channel greetings, subscription begging, academic/textbook phrasing, or stiff literal translation.",
+            "true": "Starts straight in the middle of the fun/irony in 100% intuitive native Korean with zero greetings, dry translation, or English-pun calques.",
+            "false": "Contains greetings, subscription begging, stiff literal translation, or awkward calques a Korean viewer would find confusing.",
         },
     },
 }
@@ -118,6 +119,7 @@ SCRIPT_THRESHOLDS = {
     "min_raw_grand_score": 82.0,
     "min_want_to_watch_prob": 0.72,
     "min_zero_dry_prob": 0.75,
+    "min_native_intuition_prob": 0.80,
     "min_transformative_prob": 0.75,
     "min_h2h_win_pct": 75.0,
     "min_scorer_parity": 90.0,
@@ -134,7 +136,7 @@ SCRIPT_SCORER_GROUPS: dict[str, dict[str, Any]] = {
     },
     "spoken_rhythm_scorer": {
         "weight": 0.20,
-        "questions": ("sc_spoken_korean_rhythm", "sc_inner_thought_craft"),
+        "questions": ("sc_spoken_korean_rhythm", "sc_inner_thought_craft", "sc_korean_native_intuition"),
     },
     "ypp_originality_scorer": {
         "weight": 0.20,
@@ -217,6 +219,19 @@ SCRIPT_QUESTIONS: dict[str, dict[str, Any]] = {
             "Hilarious inner-thought parentheticals, callouts, and reaction beats that feel genuinely transformative",
         ],
     },
+    "sc_korean_native_intuition": {
+        "type": "noul",
+        "instructions": (
+            "Would an ordinary native Korean viewer immediately understand EVERY phrase in `top_banner`, `full_script`, "
+            "and `beats` subtitles within 0.5 seconds WITHOUT needing to know the original English meme/pun? "
+            "Reject any awkward English-to-Korean calque (e.g. '가로 물/세로 물' for 'horizontal/vertical water'), "
+            "translationese pronouns ('그것은', '당신은'), or untranslated English phrases."
+        ),
+        "criteria": {
+            "true": "100% intuitive native Korean expressions that land instantly without knowing any foreign original wording.",
+            "false": "Contains at least one awkward literal translation of an English pun/idiom, confusing calque, or untranslated foreign phrase.",
+        },
+    },
     "sc_transformative_originality": {
         "type": "score",
         "instructions": (
@@ -297,6 +312,7 @@ VIDEO_THRESHOLDS = {
     "min_watch_desire_score": 72.0,
     "min_zero_glitches_score": 70.0,
     "min_transformative_fx_score": 70.0,
+    "min_zero_foreign_text_prob": 0.80,
     "min_axis_parity": 90.0,
 }
 
@@ -339,14 +355,14 @@ VIDEO_PARITY_QUESTIONS: dict[str, dict[str, Any]] = {
         "type": "score",
         "instructions": (
             "Inspect `qa_sheet_image` for transformative editing overlays (callout arrows, highlight circles, "
-            "freeze-frame vignette/pause badge, comic thought bubbles, reaction badges, bottom source credit). "
+            "spotlight replay badge, comic thought bubbles, reaction badges, bottom source credit). "
             "Does this look clearly transformed and creatively directed rather than a raw clip repost?"
         ),
         "criteria": [
             "Looks like a raw unedited repost with no meaningful visual direction",
             "Minimal overlays; looks slightly repetitive or amateurish",
-            "Clear visual variety with callouts, freeze framing, and credit bar",
-            "Polished, varied transformative visual direction (arrows, circle, freeze badge, thought bubble, stamp, credit) that elevates comedy",
+            "Clear visual variety with callouts, replay highlights, and credit bar",
+            "Polished, varied transformative visual direction (arrows, circle, spotlight badge, thought bubble, stamp, credit) that elevates comedy",
         ],
     },
     "vq_zero_visual_glitches": {
@@ -361,6 +377,17 @@ VIDEO_PARITY_QUESTIONS: dict[str, dict[str, Any]] = {
             "Clean frames with at most negligible spacing polish opportunities",
             "Zero visual defects: crisp Korean glyphs, clean alignment, intact icons, and spotless composition",
         ],
+    },
+    "vq_zero_foreign_text_leak": {
+        "type": "noul",
+        "instructions": (
+            "Inspect EVERY frame of `qa_sheet_image` inside the center video stage (excluding the bottom Source credit pill). "
+            "Is the video completely free of unblurred original English/foreign captions, Snapchat text bars, or agency watermarks?"
+        ),
+        "criteria": {
+            "true": "Zero unblurred English/foreign subtitles or agency logos remain visible inside the video stage across all frames.",
+            "false": "One or more frames still show readable unblurred original English/foreign caption text or an agency watermark.",
+        },
     },
     "vq_watch_desire": {
         "type": "score",
@@ -379,11 +406,11 @@ VIDEO_PARITY_QUESTIONS: dict[str, dict[str, Any]] = {
         "type": "noul",
         "instructions": (
             "Based on `qa_sheet_image`, does this rendered Short meet visual broadcast quality that a viewer would "
-            "gladly watch ('보고 싶다') without noticing amateur glitches?"
+            "gladly watch ('보고 싶다') without noticing amateur glitches or leaked foreign subtitles?"
         ),
         "criteria": {
-            "true": "Clean typography, readable color-coded captions, crisp overlays, and appealing Shorts layout.",
-            "false": "Contains distracting visual glitches, illegible captions, or raw low-effort framing.",
+            "true": "Clean typography, readable color-coded captions, crisp overlays, zero leaked foreign text, and appealing Shorts layout.",
+            "false": "Contains distracting visual glitches, leaked foreign captions, illegible text, or raw low-effort framing.",
         },
     },
 }
