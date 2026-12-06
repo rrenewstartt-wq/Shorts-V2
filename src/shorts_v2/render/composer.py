@@ -203,6 +203,24 @@ class ShortsComposer:
 
         # Act 1: 100% smooth unbroken playthrough of the full source clip (trim trailing 0.10s to avoid EOF dup frames)
         act1_end = max(0.5, round(src_dur - 0.10, 3))
+        cold_open = max(0.0, min(1.5, float(self.cfg.render.cold_open_climax_sec)))
+        if cold_open >= 0.4 and climax_beat is not None and target_dur > src_dur * 1.18:
+            co_start = round(max(0.0, min(act1_end - cold_open, climax_beat.source_start + 0.3)), 3)
+            co_end = round(min(act1_end, co_start + cold_open), 3)
+            if co_end - co_start >= 0.4:
+                acts.append(
+                    {
+                        "start": co_start,
+                        "end": co_end,
+                        "speed": 1.0,
+                        "zoom": 1.14,
+                        "tx": climax_tx,
+                        "ty": climax_ty,
+                        "blend": 0.0,
+                    }
+                )
+                covered += co_end - co_start
+
         if target_dur <= src_dur * 1.18:
             # Fits in a single continuous playthrough!
             speed1 = max(0.85, min(1.20, act1_end / target_dur))
@@ -222,11 +240,10 @@ class ShortsComposer:
             # Act 1: Align Act 1 end cleanly with the explicit Act 2 replay beat start when within smooth speed bounds [0.70..1.18]
             speed1 = 1.0
             if replay_entry is not None:
-                act1_target = replay_entry[1]
-                if act1_target >= 2.0:
-                    ideal_s1 = act1_end / act1_target
-                    if 0.70 <= ideal_s1 <= 1.18:
-                        speed1 = round(ideal_s1, 4)
+                act1_target = max(2.0, replay_entry[1] - covered)
+                ideal_s1 = act1_end / act1_target
+                if 0.70 <= ideal_s1 <= 1.22:
+                    speed1 = round(ideal_s1, 4)
 
             acts.append(
                 {
@@ -281,7 +298,7 @@ class ShortsComposer:
                     "start": rep_start,
                     "end": rep_end,
                     "speed": rep_speed,
-                    "zoom": 1.24,
+                    "zoom": float(self.cfg.render.act2_zoom_factor),
                     "tx": climax_tx,
                     "ty": climax_ty,
                     "blend": 1.0,
@@ -316,6 +333,7 @@ class ShortsComposer:
         inputs: list[str] = []
         fg: list[str] = []
         concat_pairs: list[str] = []
+        eq_filter = f",{self.cfg.render.video_eq_filter.strip()}" if self.cfg.render.video_eq_filter.strip() else ""
 
         for idx, act in enumerate(acts):
             inputs.extend(["-i", str(source_path)])
@@ -336,7 +354,7 @@ class ShortsComposer:
             )
             fg.append(
                 f"[{idx}:v]trim=start={a_start:.3f}:end={a_end:.3f},"
-                f"setpts=(PTS-STARTPTS)/{a_speed:.4f}{interp},format=yuv420p[raw_{idx}]"
+                f"setpts=(PTS-STARTPTS)/{a_speed:.4f}{interp}{eq_filter},format=yuv420p[raw_{idx}]"
             )
 
             if is_landscape:

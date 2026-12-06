@@ -75,17 +75,33 @@ def master_narration_wav(
     sample_rate: int = 48000,
     target_lufs: float = -14.0,
     trim_silence: bool = True,
+    pitch_ratio: float = 1.0,
+    presence_boost_db: float = 0.0,
+    tempo_ratio: float = 1.0,
 ) -> float:
-    """Enhance vocal clarity, normalize to YouTube Shorts loudness, trim dead air, and return duration."""
+    """Enhance vocal clarity, optional comedic pitch/presence lift, normalize to Shorts loudness, trim dead air."""
     inp = Path(input_wav).resolve()
     out = Path(output_wav).resolve()
     out.parent.mkdir(parents=True, exist_ok=True)
 
-    filters = [
-        "highpass=f=80",
-        "acompressor=threshold=-20dB:ratio=2.5:attack=10:release=120:makeup=2",
-        f"loudnorm=I={target_lufs:.1f}:TP=-1.5:LRA=7",
-    ]
+    filters = ["highpass=f=95" if presence_boost_db > 0 else "highpass=f=80"]
+    if abs(pitch_ratio - 1.0) > 1e-3:
+        sr_shifted = int(round(sample_rate * pitch_ratio))
+        atempo_val = max(0.5, min(2.0, tempo_ratio / pitch_ratio))
+        filters.extend([f"asetrate={sr_shifted}", f"aresample={sample_rate}", f"atempo={atempo_val:.4f}"])
+    elif abs(tempo_ratio - 1.0) > 1e-3:
+        filters.append(f"atempo={max(0.5, min(2.0, tempo_ratio)):.4f}")
+
+    if presence_boost_db > 0.1:
+        filters.append(f"equalizer=f=3200:t=q:w=1.2:g={presence_boost_db:.1f}")
+        filters.append(f"equalizer=f=6500:t=q:w=1.5:g={presence_boost_db * 0.6:.1f}")
+
+    filters.extend(
+        [
+            "acompressor=threshold=-20dB:ratio=2.5:attack=10:release=120:makeup=2",
+            f"loudnorm=I={target_lufs:.1f}:TP=-1.5:LRA=7",
+        ]
+    )
     run_ffmpeg(
         [
             "-y",

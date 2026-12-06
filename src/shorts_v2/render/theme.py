@@ -64,6 +64,8 @@ class ShortsTheme:
     top_line2_color: str
     role_colors: dict[str, str]
     font_path: Path | None
+    bar_bg_color: str = "#000000"
+    stage_accent_color: str = ""
 
     @property
     def stage_y(self) -> int:
@@ -96,4 +98,6 @@ class ShortsTheme:
             top_line2_color=cfg.render.top_line2_color,
             role_colors=dict(cfg.render.role_colors),
             font_path=resolve_korean_font(cfg),
+            bar_bg_color=cfg.render.bar_bg_color,
+            stage_accent_color=cfg.render.stage_accent_color,
         )

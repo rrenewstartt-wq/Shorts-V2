@@ -1,0 +1,87 @@
+# Shorts-V2 Japan Edition Configuration (허니잼유머(일본) / ハニージャム爆笑)
+# YPP-safe distinct visual framing, Japanese variety-telop palette, Noto Sans CJK JP Bold font,
+# 1.0s cold-open teaser flash, and cross-lingual VoxCPM2 comedic crisp voice settings.
+
+channel:
+  name: "ハニージャム爆笑"
+  handle: "@honeyjam_jp"
+  takedown_email: "contact@example.com"
+  persona: "ツッコミのキレが良く、少しコミカルで明るくハキハキ話す日本のバズ動画解説ナレーター"
+  closing_cta_default: "みんなならこの状況どうする？コメントで教えてね！"
+  drive_root_folder_name: "허니잼유머(일본)"
+  drive_root_folder_id: "1hOUNwnLzAZjdQ2ucXp15ruBKWPCHSFeQ"
+
+planning:
+  provider: "openai_compatible"
+  model: "gpt-4o-mini"
+  base_url: "https://api.openai.com/v1"
+  keyframes_count: 8
+  target_min_duration_sec: 20.0
+  target_max_duration_sec: 52.0
+  default_language: "ja"
+
+ypp:
+  min_pass_score: 80
+  min_narration_coverage_ratio: 0.65
+  min_narration_chars: 95
+  max_unbroken_raw_clip_sec: 5.5
+  min_visual_fx_count: 2
+  min_beat_count: 4
+  max_top_banner_chars_per_line: 16
+  max_subtitle_chars_per_line: 18
+  require_credit: true
+  require_audio_ducking: true
+
+voice:
+  backend: "voxcpm2_local"
+  profile_name: "default"
+  model_id: "openbmb/VoxCPM2"
+  cloning_mode: "reference_style"
+  device: "auto"
+  cfg_value: 2.0
+  inference_timesteps: 7
+  denoise: true
+  optimize: false
+  retry_badcase: true
+  sample_rate: 48000
+  server_url: "http://127.0.0.1:8765"
+  target_lufs: -14.0
+  role_style_prompts:
+    narrator: "Speaking clear, bright, slightly comical and energetic Japanese like a witty YouTube Shorts comedy narrator with crisp articulation"
+    inner_thought: "Speaking playful, deadpan humorous Japanese with cheeky tsukkomi comedic timing and clear diction"
+    dialogue: "Speaking lively, amused, slightly goofy Japanese with expressive comedic inflection and crisp clarity"
+    punchline: "Speaking bright, punchy, comically shocked Japanese with energetic tsukkomi climax delivery and crystal clear voice"
+    cta: "Speaking cheerful, friendly, playfully teasing Japanese inviting viewers to comment"
+
+render:
+  width: 1080
+  height: 1920
+  fps: 30
+  video_codec: "libx264"
+  crf: 19
+  preset: "medium"
+  audio_bitrate: "192k"
+  top_bar_height: 360
+  bottom_bar_height: 240
+  subtitle_y: 1390
+  # Distinct Japanese Variety-Telop Palette (YPP-distinct from KR edition)
+  bar_bg_color: "#0D1120"
+  stage_accent_color: "#FF4D6D"
+  top_line1_color: "#FF9F1C"
+  top_line2_color: "#FFFFFF"
+  role_colors:
+    narrator: "#FFFFFF"
+    dialogue: "#FFE14D"
+    inner_thought: "#FF5C8A"
+    punchline: "#38F2FF"
+    cta: "#FFB703"
+  video_eq_filter: "eq=contrast=1.05:saturation=1.10:brightness=0.01"
+  act2_zoom_factor: 1.30
+  cold_open_climax_sec: 1.0
+  source_audio_duck_db: -18.0
+  source_audio_normal_db: -6.0
+  bgm_volume_db: -22.0
+  sfx_volume_db: -9.0
+  enable_procedural_sfx: true
+  bgm_path: null
+  custom_font_path: "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"

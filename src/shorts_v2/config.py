@@ -156,6 +156,11 @@ class RenderConfig(BaseModel):
     enable_procedural_sfx: bool = True
     bgm_path: str | None = None
     custom_font_path: str | None = None
+    bar_bg_color: str = "#000000"
+    stage_accent_color: str = ""
+    video_eq_filter: str = ""
+    act2_zoom_factor: float = 1.24
+    cold_open_climax_sec: float = 0.0
 
 
 class AppConfig(BaseModel):

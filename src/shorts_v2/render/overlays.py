@@ -82,8 +82,11 @@ def _stage_point(theme: ShortsTheme, nx: float, ny: float) -> tuple[int, int]:
 
 def _draw_top_hook_banner(canvas: Image.Image, banner: TopBanner, theme: ShortsTheme) -> None:
     draw = ImageDraw.Draw(canvas)
-    # Crisp solid black top bar (signature @해치웠나 framing)
-    draw.rectangle([0, 0, theme.width, theme.top_bar_height], fill=(0, 0, 0, 255))
+    bg_rgba = parse_hex_rgba(theme.bar_bg_color or "#000000")
+    draw.rectangle([0, 0, theme.width, theme.top_bar_height], fill=bg_rgba)
+    if theme.stage_accent_color:
+        acc_rgba = parse_hex_rgba(theme.stage_accent_color)
+        draw.rectangle([0, theme.top_bar_height - 8, theme.width, theme.top_bar_height], fill=acc_rgba)
 
     max_w = theme.width - 110
     font1 = _fit_font(draw, banner.line1, theme, max_width=max_w, start_size=76, min_size=44, stroke_width=3)
@@ -125,7 +128,11 @@ def _draw_top_hook_banner(canvas: Image.Image, banner: TopBanner, theme: ShortsT
 def _draw_bottom_credit_bar(canvas: Image.Image, credit: CreditInfo, theme: ShortsTheme) -> None:
     draw = ImageDraw.Draw(canvas)
     bar_y = theme.height - theme.bottom_bar_height
-    draw.rectangle([0, bar_y, theme.width, theme.height], fill=(0, 0, 0, 255))
+    bg_rgba = parse_hex_rgba(theme.bar_bg_color or "#000000")
+    draw.rectangle([0, bar_y, theme.width, theme.height], fill=bg_rgba)
+    if theme.stage_accent_color:
+        acc_rgba = parse_hex_rgba(theme.stage_accent_color)
+        draw.rectangle([0, bar_y, theme.width, bar_y + 6], fill=acc_rgba)
 
     label = credit.display_text.strip() or (
         f"Source: {credit.platform} {credit.creator_handle}".strip()
