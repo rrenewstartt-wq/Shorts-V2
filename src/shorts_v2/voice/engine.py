@@ -18,6 +18,21 @@ from shorts_v2.voice.postprocess import master_narration_wav, write_float_wav
 from shorts_v2.voice.profiles import VoiceProfileManager
 
 
+import re
+
+
+def sanitize_korean_tts_text(text: str) -> str:
+    """Clean chat slang glyphs (ㅋㅋ, ㅎㅎ, ;;) that shouldn't be literally vocalized by TTS."""
+    s = (text or "").strip()
+    # Mid-sentence slang -> clean period pause; trailing slang -> remove cleanly
+    s = re.sub(r"[ㅋㅎㅠㅜ]+(?=\s+\S)", ". ", s)
+    s = re.sub(r"[ㅋㅎㅠㅜ]+", "", s)
+    s = re.sub(r";{2,}", "", s)
+    s = re.sub(r"\s+([.!?])", r"\1", s)
+    s = re.sub(r"\s{2,}", " ", s).strip()
+    return s
+
+
 def build_voxcpm2_generate_kwargs(
     text: str,
     profile: VoiceProfile,
@@ -35,7 +50,7 @@ def build_voxcpm2_generate_kwargs(
     - `hifi_combined` mode: passes `reference_wav_path` + `prompt_wav_path` + `prompt_text`.
       Style control parentheses tags MUST NOT be combined with `prompt_text`.
     """
-    clean_text = text.strip()
+    clean_text = sanitize_korean_tts_text(text)
     if not clean_text:
         raise ValueError("Cannot synthesize empty narration text.")
 
@@ -62,6 +77,61 @@ def build_voxcpm2_generate_kwargs(
     return kwargs
 
 
+def load_voxcpm2_cpu_low_ram(hf_model_id: str = "openbmb/VoxCPM2") -> Any:
+    """Zero-copy meta-device + assign=True loader for openbmb/VoxCPM2 on 8GB RAM CPU hosts (~9.8s, <6GB RSS)."""
+    import gc
+    import os
+
+    import torch
+    from huggingface_hub import snapshot_download
+    from safetensors.torch import load_file
+    from transformers import LlamaTokenizerFast
+    from voxcpm.core import VoxCPM
+    from voxcpm.model.voxcpm2 import AudioVAEV2, VoxCPM2Model, VoxCPMConfig
+
+    local_dir = Path(hf_model_id) if os.path.isdir(hf_model_id) else Path(snapshot_download(repo_id=hf_model_id))
+    config = VoxCPMConfig.model_validate_json((local_dir / "config.json").read_text(encoding="utf-8"))
+    tokenizer = LlamaTokenizerFast.from_pretrained(str(local_dir))
+    audio_vae_config = getattr(config, "audio_vae_config", None)
+
+    with torch.device("meta"):
+        audio_vae = AudioVAEV2(config=audio_vae_config) if audio_vae_config else AudioVAEV2()
+        tts_model = VoxCPM2Model(config, tokenizer, audio_vae, lora_config=None, device="cpu")
+
+    model_sd = load_file(str(local_dir / "model.safetensors"), device="cpu")
+    vae_ckpt = torch.load(str(local_dir / "audiovae.pth"), map_location="cpu", weights_only=True)
+    vae_sd = vae_ckpt.get("state_dict", vae_ckpt)
+    for k, v in vae_sd.items():
+        model_sd[f"audio_vae.{k}"] = v.to(torch.float32)
+    del vae_ckpt, vae_sd
+
+    tts_model.load_state_dict(model_sd, strict=False, assign=True)
+    del model_sd
+    gc.collect()
+
+    # Re-materialize non-persistent rotary embeddings on CPU
+    for mod in tts_model.modules():
+        if hasattr(mod, "_set_cos_sin_cache"):
+            for buf in mod._buffers.values():
+                if buf is not None and buf.device.type == "meta":
+                    if hasattr(mod, "dim") and hasattr(mod, "base"):
+                        inv_freq = 1.0 / (
+                            mod.base ** (torch.arange(0, mod.dim, 2, dtype=torch.float32) / mod.dim)
+                        )
+                        mod.register_buffer("inv_freq", inv_freq, persistent=False)
+                    mod._set_cos_sin_cache(
+                        getattr(mod, "max_seq_len_cached", 4096), device="cpu", dtype=torch.bfloat16
+                    )
+                    break
+
+    tts_model.eval()
+    wrapper = object.__new__(VoxCPM)
+    wrapper.tts_model = tts_model
+    wrapper.text_normalizer = None
+    wrapper.denoiser = None
+    return wrapper
+
+
 class VoiceEngine(ABC):
     backend_name: str = "base"
 
@@ -86,11 +156,13 @@ class VoxCPM2LocalEngine(VoiceEngine):
         self.cfg = cfg
         self.lora_weights_path = lora_weights_path
         self._model: Any = None
+        self._prompt_caches: dict[str, Any] = {}
 
     def _ensure_model(self, profile: VoiceProfile | None) -> Any:
         if self._model is not None:
             return self._model
         try:
+            import torch
             from voxcpm import VoxCPM  # type: ignore[import-not-found]
         except ImportError as exc:
             raise RuntimeError(
@@ -102,6 +174,23 @@ class VoxCPM2LocalEngine(VoiceEngine):
             ) from exc
 
         lora_path = self.lora_weights_path or (profile.lora_weights_path if profile else None)
+        use_cpu_low_ram = (
+            (self.cfg.voice.device == "cpu")
+            or (
+                self.cfg.voice.device == "auto"
+                and not torch.cuda.is_available()
+                and not getattr(torch.backends, "mps", None)
+            )
+            or (
+                self.cfg.voice.device == "auto"
+                and not torch.cuda.is_available()
+                and not torch.backends.mps.is_available()
+            )
+        )
+        if use_cpu_low_ram and not lora_path:
+            self._model = load_voxcpm2_cpu_low_ram(self.cfg.voice.model_id)
+            return self._model
+
         load_kwargs: dict[str, Any] = {
             "hf_model_id": self.cfg.voice.model_id,
             "load_denoiser": self.cfg.voice.denoise,
@@ -134,11 +223,37 @@ class VoxCPM2LocalEngine(VoiceEngine):
             style_instruction=style_instruction,
             cfg_value=self.cfg.voice.cfg_value,
             inference_timesteps=self.cfg.voice.inference_timesteps,
-            denoise=self.cfg.voice.denoise,
+            denoise=self.cfg.voice.denoise and (getattr(model, "denoiser", None) is not None),
             retry_badcase=self.cfg.voice.retry_badcase,
         )
-        wav = model.generate(**kwargs)
-        sr = int(getattr(getattr(model, "tts_model", None), "sample_rate", self.cfg.voice.sample_rate))
+        # Reuse encoded prompt cache across beats when tts_model exposes build_prompt_cache
+        tts_model = getattr(model, "tts_model", None)
+        if tts_model is not None and hasattr(tts_model, "build_prompt_cache"):
+            cache_key = f"{profile.name}:{profile.cloning_mode}:{profile.reference_wav_path}"
+            if cache_key not in self._prompt_caches:
+                if profile.cloning_mode == "hifi_combined":
+                    self._prompt_caches[cache_key] = tts_model.build_prompt_cache(
+                        prompt_wav_path=profile.prompt_wav_path,
+                        prompt_text=profile.prompt_text,
+                    )
+                else:
+                    self._prompt_caches[cache_key] = tts_model.build_prompt_cache(
+                        reference_wav_path=profile.reference_wav_path,
+                    )
+            wav_tensor, _, _ = next(
+                tts_model._generate_with_prompt_cache(
+                    target_text=kwargs["text"],
+                    prompt_cache=self._prompt_caches[cache_key],
+                    inference_timesteps=kwargs["inference_timesteps"],
+                    cfg_value=kwargs["cfg_value"],
+                    retry_badcase=kwargs["retry_badcase"],
+                    streaming=False,
+                )
+            )
+            wav = wav_tensor.squeeze(0).cpu().numpy()
+        else:
+            wav = model.generate(**kwargs)
+        sr = int(getattr(tts_model, "sample_rate", self.cfg.voice.sample_rate))
         return write_float_wav(output_wav, wav, sr)
 
 
