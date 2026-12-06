@@ -26,11 +26,13 @@ def _load_dotenv(env_path: Path) -> None:
 
 
 class ChannelConfig(BaseModel):
-    name: str = "내채널명"
+    name: str = "허니잼유머"
     handle: str = "@mychannel"
     takedown_email: str = "contact@example.com"
     persona: str = "유쾌하고 센스 있는 한국어 유머 해설자"
     closing_cta_default: str = "여러분이라면 어떻게 하실 건가요? 댓글로 남겨주세요!"
+    drive_root_folder_name: str = "허니잼유머"
+    drive_root_folder_id: str = ""
 
 
 class SourcingConfig(BaseModel):
@@ -204,6 +206,8 @@ def load_config(config_path: str | Path | None = None) -> AppConfig:
         cfg.channel.handle = os.environ["CHANNEL_HANDLE"]
     if os.getenv("TAKEDOWN_CONTACT_EMAIL"):
         cfg.channel.takedown_email = os.environ["TAKEDOWN_CONTACT_EMAIL"]
+    if os.getenv("GDRIVE_ROOT_FOLDER_ID"):
+        cfg.channel.drive_root_folder_id = os.environ["GDRIVE_ROOT_FOLDER_ID"]
 
     if os.getenv("LLM_BASE_URL"):
         cfg.planning.base_url = os.environ["LLM_BASE_URL"]

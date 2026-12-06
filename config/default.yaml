@@ -2,11 +2,13 @@
 # Style baseline: @해치웠나 9:16 layout + YPP Transformative Originality + VoxCPM2 Voice Cloning
 
 channel:
-  name: "내채널명"
+  name: "허니잼유머"
   handle: "@mychannel"
   takedown_email: "contact@example.com"
   persona: "친한 형/누나가 옆에서 같이 보며 찰지게 썰 푸는 유쾌하고 센스 있는 한국어 유머 해설자"
   closing_cta_default: "여러분이라면 이 상황 어떻게 대처할 건가요? 댓글로 알려주세요!"
+  drive_root_folder_name: "허니잼유머"
+  drive_root_folder_id: "1HgK5g0Qylm37Zoqeve09dgKQwZYMWDJe"
 
 sourcing:
   subreddits:

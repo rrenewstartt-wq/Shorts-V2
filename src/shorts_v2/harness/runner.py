@@ -286,7 +286,12 @@ class StudioHarness:
         dry_run: bool = False,
         release_agent_id: str = "release_desk_agent",
     ) -> dict[str, Any]:
-        receipt = publish_episode_to_gdrive(episode_dir, folder_id=folder_id, dry_run=dry_run)
+        receipt = publish_episode_to_gdrive(
+            episode_dir,
+            folder_id=folder_id,
+            parent_folder_id=self.cfg.channel.drive_root_folder_id or None,
+            dry_run=dry_run,
+        )
         self.signoff_division(
             episode_dir,
             division_id="09_release_desk",
