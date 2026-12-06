@@ -12,7 +12,7 @@ from shorts_v2.pipeline import ShortsPipeline
 from shorts_v2.planning.planner import EpisodePlanner
 from shorts_v2.render.composer import ShortsComposer
 from shorts_v2.sourcing.ingest import ingest_local_video
-from shorts_v2.utils.media import probe_media
+from shorts_v2.utils.media import measure_live_motion_metrics, probe_media
 from shorts_v2.voice.engine import synthesize_episode_narration
 
 
@@ -41,6 +41,10 @@ def test_full_e2e_pipeline_vertical_video(
     assert probe.height == 1920
     assert probe.has_audio is True
     assert probe.duration_sec >= 15.0
+
+    motion = measure_live_motion_metrics(mp4)
+    assert motion["live_motion_pct"] >= 88.0, f"Unexpected video freeze/stutter: {motion}"
+    assert motion["max_static_streak_sec"] <= 1.2, f"Unexpected static streak: {motion}"
 
     # Verify SRT, upload pack, and QA frame contact sheet
     srt_text = Path(result.render.srt_path).read_text(encoding="utf-8")

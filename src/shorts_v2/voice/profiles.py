@@ -84,7 +84,7 @@ class VoiceProfileManager:
                 str(clean_wav),
             ]
         )
-        trim_wav_silence_inplace(clean_wav, threshold_db=-45.0, pad_sec=0.08)
+        trim_wav_silence_inplace(clean_wav, threshold_db=-32.0, pad_sec=0.08)
 
         warnings = self.inspect_audio_quality(clean_wav)
         probe = probe_media(clean_wav)

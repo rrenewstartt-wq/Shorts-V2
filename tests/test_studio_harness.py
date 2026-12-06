@@ -182,11 +182,13 @@ def test_council_governance_enforces_distinct_qa_sha256_monotonic_and_strict_jev
             "-f",
             "lavfi",
             "-i",
-            "color=c=black:s=1080x1920:r=30:d=14",
+            "testsrc2=size=360x640:rate=30:duration=14",
             "-f",
             "lavfi",
             "-i",
             "sine=frequency=220:sample_rate=48000:duration=14",
+            "-vf",
+            "scale=1080:1920:flags=fast_bilinear",
             "-c:v",
             "libx264",
             "-preset",
@@ -228,9 +230,11 @@ def test_council_governance_enforces_distinct_qa_sha256_monotonic_and_strict_jev
     with pytest.raises(RuntimeError, match="independent"):
         harness.record_independent_watch_qa(ep_dir, qa_agent_id="render_01")
 
-    # 2) Valid independent QA agent passes
+    # 2) Valid independent QA agent passes on moving video
     qa_rep = harness.record_independent_watch_qa(ep_dir, qa_agent_id="independent_qa_99")
     assert qa_rep.verdict == "PASS"
+    assert qa_rep.checklist["smooth_live_motion"] is True
+    assert qa_rep.live_motion_pct >= 90.0
 
     harness.publish_drive(ep_dir, dry_run=True, release_agent_id="release_01")
 
@@ -254,3 +258,61 @@ def test_council_governance_enforces_distinct_qa_sha256_monotonic_and_strict_jev
     assert audit_tampered.ship_ready is False
     qa_finding = next(f for f in audit_tampered.findings if f.scope == "gate:independent_qa_integrity")
     assert qa_finding.passed is False
+
+
+def test_independent_qa_rejects_stuttering_frozen_video(
+    test_cfg: AppConfig,
+    tmp_path: Path,
+) -> None:
+    """Anti-stutter QA gate MUST FAIL a frozen/static video automatically."""
+    from shorts_v2.utils.media import run_ffmpeg
+
+    ep_dir = tmp_path / "frozen_ep"
+    ep_dir.mkdir(parents=True, exist_ok=True)
+    frozen_mp4 = ep_dir / "frozen_ep_short.mp4"
+    run_ffmpeg(
+        [
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=navy:s=1080x1920:r=30:d=14",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=220:sample_rate=48000:duration=14",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-shortest",
+            str(frozen_mp4),
+        ]
+    )
+    qa_png = ep_dir / "qa_frames.png"
+    Image.new("RGB", (360, 640), (20, 24, 30)).save(qa_png, format="PNG")
+    rm = RenderArtifacts(
+        episode_id="frozen_ep",
+        output_mp4=str(frozen_mp4.resolve()),
+        srt_path=str((ep_dir / "subtitles.srt").resolve()),
+        upload_pack_md=str((ep_dir / "upload_pack.md").resolve()),
+        qa_frames_png=str(qa_png.resolve()),
+        duration_sec=14.0,
+        width=1080,
+        height=1920,
+        fps=30.0,
+        file_size_bytes=frozen_mp4.stat().st_size,
+    )
+    (ep_dir / "render_manifest.json").write_text(rm.model_dump_json(indent=2), encoding="utf-8")
+
+    harness = StudioHarness(test_cfg)
+    harness.init_episode(ep_dir, episode_id="frozen_ep")
+    qa_rep = harness.record_independent_watch_qa(ep_dir, qa_agent_id="independent_qa_freeze_check")
+    assert qa_rep.verdict == "FAIL"
+    assert qa_rep.checklist["smooth_live_motion"] is False
+    assert qa_rep.live_motion_pct < 20.0
+    assert qa_rep.max_static_streak_sec >= 10.0

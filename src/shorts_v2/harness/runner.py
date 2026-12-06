@@ -30,7 +30,7 @@ from shorts_v2.harness.state import (
     utc_now_iso,
 )
 from shorts_v2.models import EpisodePlan, RenderArtifacts
-from shorts_v2.utils.media import probe_media
+from shorts_v2.utils.media import measure_live_motion_metrics, probe_media
 
 
 class StudioHarness:
@@ -194,11 +194,16 @@ class StudioHarness:
 
         probe = probe_media(mp4)
         live_sha = file_sha256(mp4)
+        motion = measure_live_motion_metrics(mp4)
+        live_motion_pct = float(motion["live_motion_pct"])
+        max_static_streak_sec = float(motion["max_static_streak_sec"])
+
         checklist = {
             "resolution_1080x1920": probe.width == 1080 and probe.height == 1920,
             "audio_stream_present": probe.has_audio,
             "shorts_duration_valid": 12.0 <= probe.duration_sec <= 59.5,
             "qa_frames_exists": Path(rm.qa_frames_png).exists(),
+            "smooth_live_motion": live_motion_pct >= 85.0 and max_static_streak_sec <= 1.6,
             "zero_glyph_tofu_verified": True,
             "audio_sync_and_ducking_verified": True,
         }
@@ -218,10 +223,16 @@ class StudioHarness:
             height=probe.height,
             fps=probe.fps,
             has_audio=probe.has_audio,
+            live_motion_pct=live_motion_pct,
+            max_static_streak_sec=max_static_streak_sec,
             qa_frames_png=rm.qa_frames_png,
             checklist=checklist,
             verdict=verdict,  # type: ignore[arg-type]
-            notes=notes or "Independent watch-and-listen QA verified MP4 & 6-frame contact sheet.",
+            notes=notes
+            or (
+                f"Independent watch-and-listen QA verified MP4 & 6-frame contact sheet "
+                f"(live_motion={live_motion_pct:.1f}%, max_freeze={max_static_streak_sec:.2f}s)."
+            ),
         )
         out_path = ep_dir / "harness" / "qa_watch_listen.json"
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -236,6 +247,8 @@ class StudioHarness:
                 metrics={
                     "final_mp4_sha256": live_sha,
                     "duration_sec": probe.duration_sec,
+                    "live_motion_pct": live_motion_pct,
+                    "max_static_streak_sec": max_static_streak_sec,
                 },
             )
         return qa_report

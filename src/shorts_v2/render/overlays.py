@@ -166,14 +166,14 @@ def _draw_freeze_vignette(canvas: Image.Image, fx: VisualEffect, theme: ShortsTh
     overlay = overlay.filter(ImageFilter.GaussianBlur(radius=24))
     canvas.alpha_composite(overlay)
 
-    # Crisp vector pause icon + status badge in upper-left of stage (avoids missing Unicode emoji glyphs)
+    # Crisp vector spotlight/replay indicator + status badge in upper-left of stage
     draw = ImageDraw.Draw(canvas)
-    badge_text = fx.label.strip() if fx.label.strip() else "잠깐 스톱!"
+    badge_text = fx.label.strip() if fx.label.strip() else "핵심 순간 포착"
     accent = parse_hex_rgba(fx.color)
     font = theme.load_font(34)
     tw, th = _measure_text(draw, badge_text, font)
     bx, by = 44, theme.stage_y + 34
-    icon_w = 24
+    icon_w = 28
     pill_w = icon_w + 16 + tw + 40
     pill_h = th + 24
     draw.rounded_rectangle(
@@ -183,11 +183,11 @@ def _draw_freeze_vignette(canvas: Image.Image, fx: VisualEffect, theme: ShortsTh
         outline=accent,
         width=4,
     )
-    # Vector double pause bars (||)
-    bar_top = by + (pill_h - 24) // 2
-    bar_bot = bar_top + 24
-    draw.rounded_rectangle([bx + 20, bar_top, bx + 28, bar_bot], radius=2, fill=accent)
-    draw.rounded_rectangle([bx + 34, bar_top, bx + 42, bar_bot], radius=2, fill=accent)
+    # Concentric live-focus / replay indicator dot (matches continuous 30fps motion)
+    icx = bx + 32
+    icy = by + pill_h // 2
+    draw.ellipse([icx - 11, icy - 11, icx + 11, icy + 11], outline=accent, width=3)
+    draw.ellipse([icx - 5, icy - 5, icx + 5, icy + 5], fill=accent)
     draw.text((bx + 20 + icon_w + 14, by + 10), badge_text, font=font, fill=accent)
 
 

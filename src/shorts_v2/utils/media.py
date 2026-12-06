@@ -209,3 +209,71 @@ def build_contact_sheet(
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
     return out_path
+
+
+def measure_live_motion_metrics(
+    video_path: str | Path,
+    sample_fps: float = 5.0,
+    stage_top_ratio: float = 0.20,
+    stage_bottom_ratio: float = 0.85,
+    diff_threshold: float = 0.6,
+) -> dict[str, float]:
+    """Measure real frame-to-frame motion inside the video stage to catch accidental freezes/stutters."""
+    import numpy as np
+
+    probe = probe_media(video_path)
+    if probe.duration_sec <= 0.2:
+        return {"live_motion_pct": 0.0, "max_static_streak_sec": 0.0, "sampled_frames": 0}
+
+    ffmpeg_bin = require_binary("ffmpeg")
+    w, h = 160, 284
+    cmd = [
+        ffmpeg_bin,
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        str(video_path),
+        "-vf",
+        f"fps={sample_fps},scale={w}:{h}",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "gray",
+        "-",
+    ]
+    proc = subprocess.run(cmd, capture_output=True)
+    if proc.returncode != 0 or not proc.stdout:
+        return {"live_motion_pct": 0.0, "max_static_streak_sec": probe.duration_sec, "sampled_frames": 0}
+
+    frame_size = w * h
+    n_frames = len(proc.stdout) // frame_size
+    if n_frames < 2:
+        return {"live_motion_pct": 100.0, "max_static_streak_sec": 0.0, "sampled_frames": n_frames}
+
+    buf = np.frombuffer(proc.stdout[: n_frames * frame_size], dtype=np.uint8).reshape(n_frames, h, w)
+    y0 = int(h * stage_top_ratio)
+    y1 = int(h * stage_bottom_ratio)
+    stage = buf[:, y0:y1, :].astype(np.float32)
+
+    diffs = np.mean(np.abs(stage[1:] - stage[:-1]), axis=(1, 2))
+    moving = diffs >= diff_threshold
+    live_pct = round(float(np.mean(moving)) * 100.0, 2)
+
+    max_static_frames = 0
+    cur_static = 0
+    for is_moving in moving:
+        if is_moving:
+            cur_static = 0
+        else:
+            cur_static += 1
+            if cur_static > max_static_frames:
+                max_static_frames = cur_static
+
+    max_static_sec = round(max_static_frames / sample_fps, 2)
+    return {
+        "live_motion_pct": live_pct,
+        "max_static_streak_sec": max_static_sec,
+        "sampled_frames": float(n_frames),
+    }
+

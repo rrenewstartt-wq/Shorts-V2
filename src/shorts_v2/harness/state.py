@@ -68,6 +68,8 @@ class WatchListenQaReport(BaseModel):
     height: int
     fps: float
     has_audio: bool
+    live_motion_pct: float = 100.0
+    max_static_streak_sec: float = 0.0
     qa_frames_png: str
     checklist: dict[str, bool] = Field(default_factory=dict)
     verdict: Literal["PASS", "FAIL"] = "PASS"

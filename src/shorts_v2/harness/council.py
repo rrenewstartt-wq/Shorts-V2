@@ -295,7 +295,12 @@ class CouncilAuditor:
             qa_ts = parse_iso_timestamp(qa_rep.inspected_at)
             # Allow 1.0s filesystem mtime granularity margin
             monotonic_ok = final_mp4_mtime > 0 and (final_mp4_mtime <= qa_ts + 1.0)
-            qa_integrity_ok = distinct_ok and sha_match and monotonic_ok and qa_rep.verdict == "PASS"
+            smooth_ok = (
+                qa_rep.checklist.get("smooth_live_motion", True)
+                and qa_rep.live_motion_pct >= 85.0
+                and qa_rep.max_static_streak_sec <= 1.6
+            )
+            qa_integrity_ok = distinct_ok and sha_match and monotonic_ok and smooth_ok and qa_rep.verdict == "PASS"
 
             findings.append(
                 CouncilAuditFinding(
@@ -303,7 +308,9 @@ class CouncilAuditor:
                     passed=qa_integrity_ok,
                     detail=(
                         f"독립 QA(`{qa_rep.qa_agent_id}`): distinct_agent={distinct_ok}, "
-                        f"live_sha256_match={sha_match}, monotonic_ts={monotonic_ok}, verdict={qa_rep.verdict}"
+                        f"live_sha256_match={sha_match}, monotonic_ts={monotonic_ok}, "
+                        f"live_motion={qa_rep.live_motion_pct:.1f}% (max_freeze={qa_rep.max_static_streak_sec:.2f}s), "
+                        f"verdict={qa_rep.verdict}"
                     ),
                 )
             )
