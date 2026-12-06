@@ -1,0 +1,124 @@
+# Shorts-V2 Master Configuration
+# Style baseline: @해치웠나 9:16 layout + YPP Transformative Originality + VoxCPM2 Voice Cloning
+
+channel:
+  name: "내채널명"
+  handle: "@mychannel"
+  takedown_email: "contact@example.com"
+  persona: "친한 형/누나가 옆에서 같이 보며 찰지게 썰 푸는 유쾌하고 센스 있는 한국어 유머 해설자"
+  closing_cta_default: "여러분이라면 이 상황 어떻게 대처할 건가요? 댓글로 알려주세요!"
+
+sourcing:
+  subreddits:
+    - Unexpected
+    - ContagiousLaughter
+    - funny
+    - WatchPeopleDieInside
+    - instant_regret
+    - Whatcouldgowrong
+    - nonononoyes
+    - yesyesyesno
+    - AnimalsBeingDerps
+    - MadeMeSmile
+  sort: "top"
+  time_filter: "week"
+  limit_per_subreddit: 15
+  min_upvotes: 1500
+  min_upvote_ratio: 0.85
+  min_duration_sec: 7.0
+  max_duration_sec: 55.0
+  require_audio: false
+  allow_nsfw: false
+  # Known licensing agencies & high-risk claim aggregators to automatically reject/flag
+  agency_blocklist:
+    - viralhog
+    - jukin
+    - jukinmedia
+    - newsflare
+    - storyful
+    - collab
+    - ladbible
+    - unilad
+    - failarmy
+    - caters
+    - swns
+    - rumble
+    - afv
+    - bviral
+    - wooglobe
+    - videobible
+    - peopleareawesome
+    - thepetcollective
+    - tmz
+    - daily_mail
+    - dailymail
+
+planning:
+  provider: "openai_compatible"
+  model: "gpt-4o-mini"
+  base_url: "https://api.openai.com/v1"
+  keyframes_count: 8
+  target_min_duration_sec: 20.0
+  target_max_duration_sec: 52.0
+  default_language: "ko"
+
+ypp:
+  min_pass_score: 80
+  min_narration_coverage_ratio: 0.65
+  min_narration_chars: 95
+  max_unbroken_raw_clip_sec: 5.5
+  min_visual_fx_count: 2
+  min_beat_count: 4
+  max_top_banner_chars_per_line: 16
+  max_subtitle_chars_per_line: 18
+  require_credit: true
+  require_audio_ducking: true
+
+voice:
+  backend: "voxcpm2_local" # voxcpm2_local | voxcpm2_http | pre_recorded | dry_run
+  profile_name: "default"
+  model_id: "openbmb/VoxCPM2"
+  cloning_mode: "reference_style" # reference_style (reference_wav + style tags) | hifi_combined (reference_wav + prompt_wav + prompt_text)
+  device: "auto" # auto | cuda | mps | cpu
+  cfg_value: 2.0
+  inference_timesteps: 10
+  denoise: true
+  optimize: false
+  retry_badcase: true
+  sample_rate: 48000
+  server_url: "http://127.0.0.1:8765"
+  target_lufs: -14.0
+  role_style_prompts:
+    narrator: "Speaking clearly in Korean with an energetic, witty, playful storytelling tone at a brisk YouTube Shorts pace"
+    inner_thought: "Speaking dryly in Korean with deadpan comedic sarcasm and amused inner-monologue delivery"
+    dialogue: "Speaking expressively in Korean with lively conversational inflection and humorous emphasis"
+    punchline: "Speaking in Korean with sudden comedic surprise, punchy emphasis, and slight amusement"
+    cta: "Speaking warmly in Korean with a friendly, playful smile and inviting tone"
+
+render:
+  width: 1080
+  height: 1920
+  fps: 30
+  video_codec: "libx264"
+  crf: 19
+  preset: "medium"
+  audio_bitrate: "192k"
+  top_bar_height: 360
+  bottom_bar_height: 240
+  subtitle_y: 1390
+  # @해치웠나 signature palette
+  top_line1_color: "#FFE600"
+  top_line2_color: "#FFFFFF"
+  role_colors:
+    narrator: "#FFFFFF"
+    dialogue: "#FFE600"
+    inner_thought: "#FF4D4D"
+    punchline: "#5CF2FF"
+    cta: "#FFE600"
+  source_audio_duck_db: -18.0
+  source_audio_normal_db: -6.0
+  bgm_volume_db: -22.0
+  sfx_volume_db: -9.0
+  enable_procedural_sfx: true
+  bgm_path: null
+  custom_font_path: null

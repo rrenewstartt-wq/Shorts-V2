@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+dist/
+build/
+
+# Secrets & local env
+.env
+.env.local
+
+# Generated runtime artifacts & large media
+workspace/
+output/
+cache/
+models/
+*.mp4
+*.mkv
+*.webm
+*.mov
+*.mp3
+*.m4a
+*.wav
+
+# Keep documentation inside asset/voice folders
+!assets/**/README.md
+!voices/README.md
