@@ -332,9 +332,9 @@ def pick_sharp_beat_timestamps(
 def measure_live_motion_metrics(
     video_path: str | Path,
     sample_fps: float = 5.0,
-    stage_top_ratio: float = 0.20,
-    stage_bottom_ratio: float = 0.85,
-    diff_threshold: float = 0.6,
+    stage_top_ratio: float = 0.19,
+    stage_bottom_ratio: float = 0.72,
+    diff_threshold: float = 0.20,
 ) -> dict[str, float]:
     """Measure real frame-to-frame motion inside the video stage to catch accidental freezes/stutters."""
     import numpy as np

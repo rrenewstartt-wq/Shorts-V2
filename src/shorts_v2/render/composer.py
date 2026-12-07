@@ -209,11 +209,22 @@ class ShortsComposer:
         acts: list[dict[str, float]] = []
         covered = 0.0
 
-        # Act 1: 100% smooth unbroken playthrough of the full source clip (trim trailing 0.10s to avoid EOF dup frames)
+        # Act 1: 100% smooth unbroken playthrough of the source clip (trim trailing 0.10s to avoid EOF dup frames)
         act1_end = max(0.5, round(src_dur - 0.10, 3))
+        act1_start = (
+            round(max(0.0, plan.beats[0].source_start), 3)
+            if plan.beats and plan.beats[0].source_start < act1_end - 2.0
+            else 0.0
+        )
+        act1_span = max(0.5, round(act1_end - act1_start, 3))
+        base_z = float(plan.base_zoom)
+        has_base_z = base_z > 1.01
+        base_tx = float(plan.base_anchor_x)
+        base_ty = float(plan.base_anchor_y)
+
         cold_open = max(0.0, min(1.5, float(self.cfg.render.cold_open_climax_sec)))
-        if cold_open >= 0.4 and climax_beat is not None and target_dur > src_dur * 1.18:
-            co_start = round(max(0.0, min(act1_end - cold_open, climax_beat.source_start + 0.3)), 3)
+        if cold_open >= 0.4 and climax_beat is not None and target_dur > act1_span * 1.18:
+            co_start = round(max(act1_start, min(act1_end - cold_open, climax_beat.source_start + 0.3)), 3)
             co_end = round(min(act1_end, co_start + cold_open), 3)
             if co_end - co_start >= 0.4:
                 acts.append(
@@ -221,50 +232,50 @@ class ShortsComposer:
                         "start": co_start,
                         "end": co_end,
                         "speed": 1.0,
-                        "zoom": 1.14,
-                        "tx": climax_tx,
-                        "ty": climax_ty,
+                        "zoom": round(base_z * 1.06, 3) if has_base_z else 1.14,
+                        "tx": base_tx if has_base_z else climax_tx,
+                        "ty": base_ty if has_base_z else climax_ty,
                         "blend": 0.0,
                     }
                 )
                 covered += co_end - co_start
 
-        if target_dur <= src_dur * 1.18:
+        if target_dur <= act1_span * 1.18:
             # Fits in a single continuous playthrough!
-            speed1 = max(0.85, min(1.20, act1_end / target_dur))
+            speed1 = max(0.85, min(1.20, act1_span / target_dur))
             acts.append(
                 {
-                    "start": 0.0,
+                    "start": act1_start,
                     "end": act1_end,
                     "speed": speed1,
-                    "zoom": 1.0,
-                    "tx": 0.5,
-                    "ty": 0.5,
+                    "zoom": base_z if has_base_z else 1.0,
+                    "tx": base_tx if has_base_z else 0.5,
+                    "ty": base_ty if has_base_z else 0.5,
                     "blend": 1.0 if speed1 < 0.96 else 0.0,
                 }
             )
-            covered += act1_end / speed1
+            covered += act1_span / speed1
         else:
             # Act 1: Align Act 1 end cleanly with the explicit Act 2 replay beat start when within smooth speed bounds [0.70..1.18]
             speed1 = 1.0
             if replay_entry is not None:
                 act1_target = max(2.0, replay_entry[1] - covered)
-                ideal_s1 = act1_end / act1_target
+                ideal_s1 = act1_span / act1_target
                 if 0.70 <= ideal_s1 <= 1.22:
                     speed1 = round(ideal_s1, 4)
 
             acts.append(
                 {
-                    "start": 0.0,
+                    "start": act1_start,
                     "end": act1_end,
                     "speed": speed1,
-                    "zoom": 1.0,
-                    "tx": 0.5,
-                    "ty": 0.5,
+                    "zoom": base_z if has_base_z else 1.0,
+                    "tx": base_tx if has_base_z else 0.5,
+                    "ty": base_ty if has_base_z else 0.5,
                     "blend": 1.0 if speed1 < 0.96 else 0.0,
                 }
             )
-            covered += act1_end / speed1
+            covered += act1_span / speed1
 
             # Act 2: Smooth zoomed blended slow-mo instant replay focused on the climax/twist window.
             remaining = max(1.0, target_dur - covered)
@@ -306,9 +317,9 @@ class ShortsComposer:
                     "start": rep_start,
                     "end": rep_end,
                     "speed": rep_speed,
-                    "zoom": float(self.cfg.render.act2_zoom_factor),
-                    "tx": climax_tx,
-                    "ty": climax_ty,
+                    "zoom": round(base_z * 1.07, 3) if has_base_z else float(self.cfg.render.act2_zoom_factor),
+                    "tx": base_tx if has_base_z else climax_tx,
+                    "ty": base_ty if has_base_z else climax_ty,
                     "blend": 1.0,
                 }
             )
@@ -325,9 +336,9 @@ class ShortsComposer:
                         "start": tail_start,
                         "end": act1_end,
                         "speed": tail_speed,
-                        "zoom": 1.12 if loop_guard % 2 == 1 else 1.0,
-                        "tx": climax_tx,
-                        "ty": climax_ty,
+                        "zoom": base_z if has_base_z else (1.12 if loop_guard % 2 == 1 else 1.0),
+                        "tx": base_tx if has_base_z else climax_tx,
+                        "ty": base_ty if has_base_z else climax_ty,
                         "blend": 1.0,
                     }
                 )
@@ -341,7 +352,8 @@ class ShortsComposer:
         inputs: list[str] = []
         fg: list[str] = []
         concat_pairs: list[str] = []
-        eq_filter = f",{self.cfg.render.video_eq_filter.strip()}" if self.cfg.render.video_eq_filter.strip() else ""
+        raw_eq = plan.video_filter_override.strip() or self.cfg.render.video_eq_filter.strip()
+        eq_filter = f",{raw_eq}" if raw_eq else ""
 
         for idx, act in enumerate(acts):
             inputs.extend(["-i", str(source_path)])
@@ -384,8 +396,20 @@ class ShortsComposer:
             cur = f"st0_{idx}"
             for b_idx, bz in enumerate(plan.blur_zones):
                 nxt = f"stb_{idx}_{b_idx}"
-                fg.extend(self._blur_zone_filters(cur, nxt, bz, stage_w, stage_h))
-                cur = nxt
+                bz_filters = self._blur_zone_filters(
+                    cur,
+                    nxt,
+                    bz,
+                    stage_w,
+                    stage_h,
+                    act_start=a_start,
+                    act_end=a_end,
+                    act_speed=a_speed,
+                    fps=fps,
+                )
+                if bz_filters:
+                    fg.extend(bz_filters)
+                    cur = nxt
 
             # Smooth punch-in zoom on instant-replay act (blur zones already applied underneath!)
             if a_zoom > 1.02:
@@ -613,16 +637,69 @@ class ShortsComposer:
         bz: BlurZone,
         stage_w: int,
         stage_h: int,
+        act_start: float = 0.0,
+        act_end: float = 99999.0,
+        act_speed: float = 1.0,
+        fps: int = 30,
     ) -> list[str]:
+        enable_expr = ""
+        if bz.start_sec is not None or bz.end_sec is not None:
+            zs = 0.0 if bz.start_sec is None else float(bz.start_sec)
+            ze = 99999.0 if bz.end_sec is None else float(bz.end_sec)
+            if ze <= act_start + 0.01 or zs >= act_end - 0.01:
+                return []
+            if zs > act_start + 0.01 or ze < act_end - 0.01:
+                loc_s = max(0.0, (zs - act_start) / max(0.25, act_speed))
+                loc_e = max(loc_s + 0.05, (min(ze, act_end) - act_start) / max(0.25, act_speed))
+                enable_expr = f":enable='between(t,{loc_s:.3f},{loc_e:.3f})'"
+
         bx = max(0, min(stage_w - 8, int(round(bz.x * stage_w))))
         by = max(0, min(stage_h - 8, int(round(bz.y * stage_h))))
         bw = max(8, min(stage_w - bx, int(round(bz.w * stage_w))))
         bh = max(8, min(stage_h - by, int(round(bz.h * stage_h))))
+
+        can_delogo = (
+            bz.use_delogo
+            and bw >= 12
+            and bh >= 12
+            and bx >= 2
+            and by >= 2
+            and (bx + bw) <= stage_w - 2
+            and (by + bh) <= stage_h - 2
+        )
+        feather = int(bz.feather_px)
+
+        if feather > 0 and bw >= 12 and bh >= 12:
+            ox = max(0, bx - feather)
+            oy = max(0, by - feather)
+            ow = max(12, (min(stage_w - ox, bx + bw + feather - ox) // 2) * 2)
+            oh = max(12, (min(stage_h - oy, by + bh + feather - oy) // 2) * 2)
+            ix = max(0, bx - ox)
+            iy = max(0, by - oy)
+            iw = max(4, min(bw, ow - ix))
+            ih = max(4, min(bh, oh - iy))
+            raw_sigma = min(bz.sigma, 14) if can_delogo else bz.sigma
+            sigma = max(4, min(raw_sigma, min(ow, oh) // 4 or 4))
+            mblur = max(2, min(feather // 2, min(ow, oh) // 4 or 2))
+            pre = f"delogo=x={bx}:y={by}:w={bw}:h={bh}:show=0," if can_delogo else ""
+            return [
+                f"[{in_label}]split=2[{in_label}_base][{in_label}_crop]",
+                f"[{in_label}_crop]{pre}crop={ow}:{oh}:{ox}:{oy},boxblur={sigma}:2,format=rgba[{in_label}_blur]",
+                (
+                    f"color=c=black:s={ow}x{oh}:r={fps}:d=0.04,"
+                    f"drawbox=x={ix}:y={iy}:w={iw}:h={ih}:color=white@1.0:t=fill,"
+                    f"boxblur={mblur}:2,format=gray,loop=-1:size=1:start=0[{in_label}_msk]"
+                ),
+                f"[{in_label}_blur][{in_label}_msk]alphamerge=shortest=1[{in_label}_soft]",
+                f"[{in_label}_base][{in_label}_soft]overlay={ox}:{oy}:format=auto{enable_expr},format=yuv420p[{out_label}]",
+            ]
+
         sigma = max(4, min(bz.sigma, min(bw, bh) // 4 or 4))
+        pre = f"delogo=x={bx}:y={by}:w={bw}:h={bh}:show=0," if can_delogo else ""
         return [
             f"[{in_label}]split=2[{in_label}_base][{in_label}_crop]",
-            f"[{in_label}_crop]crop={bw}:{bh}:{bx}:{by},boxblur={sigma}:2[{in_label}_blur]",
-            f"[{in_label}_base][{in_label}_blur]overlay={bx}:{by}[{out_label}]",
+            f"[{in_label}_crop]{pre}crop={bw}:{bh}:{bx}:{by},boxblur={sigma}:2[{in_label}_blur]",
+            f"[{in_label}_base][{in_label}_blur]overlay={bx}:{by}{enable_expr}[{out_label}]",
         ]
 
     @staticmethod

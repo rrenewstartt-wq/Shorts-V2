@@ -88,8 +88,10 @@ def _draw_top_hook_banner(canvas: Image.Image, banner: TopBanner, theme: ShortsT
     if theme.stage_accent_color:
         acc_rgba = parse_hex_rgba(theme.stage_accent_color)
         draw.rectangle([0, theme.top_bar_height - 7, theme.width, theme.top_bar_height], fill=acc_rgba)
-        # Sleek Japanese broadcast variety top badge
-        tag_text = "ハニージャム爆笑"
+        # Localized broadcast top channel micro-badge (JP deep-navy/crimson vs KR obsidian/gold)
+        is_jp_palette = (theme.bar_bg_color or "").upper() == "#0D1120"
+        tag_text = "ハニージャム爆笑" if is_jp_palette else "허니잼유머"
+        tag_fg = (255, 255, 255, 255) if is_jp_palette else (14, 14, 18, 255)
         t_font = theme.load_font(26)
         t_bb = draw.textbbox((0, 0), tag_text, font=t_font)
         tw, th = t_bb[2] - t_bb[0], t_bb[3] - t_bb[1]
@@ -97,7 +99,7 @@ def _draw_top_hook_banner(canvas: Image.Image, banner: TopBanner, theme: ShortsT
         px = (theme.width - pw) // 2
         py = 20
         draw.rounded_rectangle([px, py, px + pw, py + ph], radius=17, fill=acc_rgba)
-        draw.text((px + 19 - t_bb[0], py + 7 - t_bb[1]), tag_text, font=t_font, fill=(255, 255, 255, 255))
+        draw.text((px + 19 - t_bb[0], py + 7 - t_bb[1]), tag_text, font=t_font, fill=tag_fg)
 
     max_w = theme.width - 56
     font1 = _fit_font(draw, banner.line1, theme, max_width=max_w, start_size=84, min_size=48, stroke_width=6)
@@ -398,8 +400,8 @@ def _draw_subtitle(canvas: Image.Image, beat: Beat, theme: ShortsTheme) -> None:
         return
 
     bg_rgb = parse_hex_rgba(theme.bar_bg_color or "#0A0C16")[:3]
-    # 1) Smooth cinema lower-third vignette seamlessly melting any lower blur band into the dark footer
-    veil_frac = 0.635 if theme.stage_accent_color else 0.70
+    # 1) Smooth studio lower-third cinema veil seamlessly anchoring subtitles onto a spotless dark backdrop
+    veil_frac = 0.635
     veil_top = theme.stage_y + int(theme.stage_height * veil_frac)
     veil_bottom = theme.stage_y + theme.stage_height
     veil_h = max(1, veil_bottom - veil_top)
@@ -407,12 +409,9 @@ def _draw_subtitle(canvas: Image.Image, beat: Beat, theme: ShortsTheme) -> None:
     vd = ImageDraw.Draw(veil)
     for dy_px in range(veil_h):
         frac = dy_px / veil_h
-        if theme.stage_accent_color:
-            # Smooth ease-out curve reaching full midnight opacity by 24% of the lower band (hides blur glow cleanly)
-            t = min(1.0, frac / 0.24)
-            alpha = int(round(255 * (t * t * (3.0 - 2.0 * t))))
-        else:
-            alpha = int(round(228 * (frac ** 1.35)))
+        # Smooth ease-out curve reaching full studio opacity by 24% of the lower band
+        t = min(1.0, frac / 0.24)
+        alpha = int(round(255 * (t * t * (3.0 - 2.0 * t))))
         vd.line([(0, veil_top + dy_px), (theme.width, veil_top + dy_px)], fill=(*bg_rgb, alpha))
     canvas.alpha_composite(veil)
 

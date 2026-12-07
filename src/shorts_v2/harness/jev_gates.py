@@ -423,12 +423,14 @@ def evaluate_source_gate_0(
         risk = cand_raw.get("risk") if isinstance(cand_raw.get("risk"), dict) else {}
         source_meta = {
             "title": str(cand_raw.get("title", "")),
+            "platform": str(cand_raw.get("platform", "Reddit")),
             "subreddit": str(cand_raw.get("subreddit", "")),
             "duration_sec": float(cand_raw.get("duration_sec", 15.0)),
             "viral_score": float(cand_raw.get("viral_score", 0.0)),
             "risk_level": str(risk.get("level", "low")),
             "risk_approved": bool(risk.get("approved", True)),
-            "risk_flags": list(risk.get("flags", [])),
+            "matched_agencies": list(risk.get("matched_agencies", [])),
+            "risk_reasons": list(risk.get("reasons", [])),
         }
     elif plan is not None:
         source_meta = {

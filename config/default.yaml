@@ -105,18 +105,23 @@ render:
   crf: 19
   preset: "medium"
   audio_bitrate: "192k"
-  top_bar_height: 360
-  bottom_bar_height: 240
-  subtitle_y: 1390
-  # @해치웠나 signature palette
+  top_bar_height: 340
+  bottom_bar_height: 150
+  subtitle_y: 1500
+  # @해치웠나 signature palette (Obsidian Black + Gold accent — YPP-distinct from JP deep navy + crimson)
+  bar_bg_color: "#000000"
+  stage_accent_color: "#FFE600"
   top_line1_color: "#FFE600"
   top_line2_color: "#FFFFFF"
   role_colors:
     narrator: "#FFFFFF"
     dialogue: "#FFE600"
-    inner_thought: "#FF4D4D"
+    inner_thought: "#FF85A1"
     punchline: "#5CF2FF"
     cta: "#FFE600"
+  video_eq_filter: "hqdn3d=1.0:1.0:2.0:2.0,cas=0.50,eq=contrast=1.05:saturation=1.08"
+  act2_zoom_factor: 1.24
+  cold_open_climax_sec: 0.0
   source_audio_duck_db: -18.0
   source_audio_normal_db: -6.0
   bgm_volume_db: -22.0

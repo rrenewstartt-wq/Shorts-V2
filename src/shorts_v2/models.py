@@ -102,7 +102,7 @@ class TopBanner(BaseModel):
 
 
 class BlurZone(BaseModel):
-    """Normalized rectangle [0..1] inside the cropped/fitted source video box to blur foreign text/watermarks."""
+    """Normalized rectangle [0..1] inside the cropped/fitted source video box to blur/inpaint foreign text/watermarks."""
 
     x: float = Field(..., ge=0.0, le=1.0)
     y: float = Field(..., ge=0.0, le=1.0)
@@ -110,6 +110,10 @@ class BlurZone(BaseModel):
     h: float = Field(..., gt=0.0, le=1.0)
     sigma: int = Field(default=18, ge=4, le=60)
     reason: str = "foreign_subtitle_or_watermark"
+    start_sec: float | None = Field(default=None, ge=0.0)
+    end_sec: float | None = Field(default=None, gt=0.0)
+    feather_px: int = Field(default=28, ge=0, le=80)
+    use_delogo: bool = True
 
 
 class VisualEffect(BaseModel):
@@ -173,6 +177,10 @@ class EpisodePlan(BaseModel):
     credit: CreditInfo = Field(default_factory=CreditInfo)
     youtube: YouTubeMetadata
     use_audio_ducking: bool = True
+    video_filter_override: str = ""
+    base_zoom: float = Field(default=1.0, ge=1.0, le=2.2)
+    base_anchor_x: float = Field(default=0.5, ge=0.0, le=1.0)
+    base_anchor_y: float = Field(default=0.5, ge=0.0, le=1.0)
 
 
 class YppCheckResult(BaseModel):
