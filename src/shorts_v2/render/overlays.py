@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
+from typing import Any
 
 from PIL import Image, ImageDraw, ImageFilter
 
@@ -86,42 +87,58 @@ def _draw_top_hook_banner(canvas: Image.Image, banner: TopBanner, theme: ShortsT
     draw.rectangle([0, 0, theme.width, theme.top_bar_height], fill=bg_rgba)
     if theme.stage_accent_color:
         acc_rgba = parse_hex_rgba(theme.stage_accent_color)
-        draw.rectangle([0, theme.top_bar_height - 8, theme.width, theme.top_bar_height], fill=acc_rgba)
+        draw.rectangle([0, theme.top_bar_height - 7, theme.width, theme.top_bar_height], fill=acc_rgba)
+        # Sleek Japanese broadcast variety top badge
+        tag_text = "ハニージャム爆笑"
+        t_font = theme.load_font(26)
+        t_bb = draw.textbbox((0, 0), tag_text, font=t_font)
+        tw, th = t_bb[2] - t_bb[0], t_bb[3] - t_bb[1]
+        pw, ph = tw + 38, th + 14
+        px = (theme.width - pw) // 2
+        py = 20
+        draw.rounded_rectangle([px, py, px + pw, py + ph], radius=17, fill=acc_rgba)
+        draw.text((px + 19 - t_bb[0], py + 7 - t_bb[1]), tag_text, font=t_font, fill=(255, 255, 255, 255))
 
-    max_w = theme.width - 110
-    font1 = _fit_font(draw, banner.line1, theme, max_width=max_w, start_size=76, min_size=44, stroke_width=3)
-    font2 = _fit_font(draw, banner.line2, theme, max_width=max_w, start_size=76, min_size=44, stroke_width=3)
+    max_w = theme.width - 56
+    font1 = _fit_font(draw, banner.line1, theme, max_width=max_w, start_size=84, min_size=48, stroke_width=6)
+    font2 = _fit_font(draw, banner.line2, theme, max_width=max_w, start_size=84, min_size=48, stroke_width=6)
 
-    w1, h1 = _measure_text(draw, banner.line1, font1, stroke_width=3)
-    w2, h2 = _measure_text(draw, banner.line2, font2, stroke_width=3)
-    line_gap = 20
+    bb1 = draw.textbbox((0, 0), banner.line1, font=font1, stroke_width=6)
+    bb2 = draw.textbbox((0, 0), banner.line2, font=font2, stroke_width=6)
+    w1, h1 = bb1[2] - bb1[0], bb1[3] - bb1[1]
+    w2, h2 = bb2[2] - bb2[0], bb2[3] - bb2[1]
+    line_gap = 22
     total_h = h1 + line_gap + h2
-    # Slightly favor lower half of top bar so mobile notch/status bar stays clear
-    start_y = max(72, (theme.top_bar_height - total_h) // 2 + 18)
+    top_floor = 82 if theme.stage_accent_color else 68
+    avail_top = top_floor
+    avail_bottom = theme.top_bar_height - 14
+    start_y = max(avail_top, avail_top + (avail_bottom - avail_top - total_h) // 2)
 
-    x1 = (theme.width - w1) // 2
-    x2 = (theme.width - w2) // 2
+    x1 = (theme.width - w1) // 2 - bb1[0]
+    y1 = start_y - bb1[1]
+    x2 = (theme.width - w2) // 2 - bb2[0]
+    y2 = start_y + h1 + line_gap - bb2[1]
     _draw_stroked_text_with_shadow(
         canvas,
-        (x1, start_y),
+        (x1, y1),
         banner.line1,
         font1,
         fill_rgba=parse_hex_rgba(banner.line1_color),
-        stroke_width=3,
+        stroke_width=6,
         stroke_rgba=(0, 0, 0, 255),
-        shadow_offset=(0, 4),
-        shadow_blur=5,
+        shadow_offset=(0, 6),
+        shadow_blur=7,
     )
     _draw_stroked_text_with_shadow(
         canvas,
-        (x2, start_y + h1 + line_gap),
+        (x2, y2),
         banner.line2,
         font2,
         fill_rgba=parse_hex_rgba(banner.line2_color),
-        stroke_width=3,
+        stroke_width=6,
         stroke_rgba=(0, 0, 0, 255),
-        shadow_offset=(0, 4),
-        shadow_blur=5,
+        shadow_offset=(0, 6),
+        shadow_blur=7,
     )
 
 
@@ -131,8 +148,8 @@ def _draw_bottom_credit_bar(canvas: Image.Image, credit: CreditInfo, theme: Shor
     bg_rgba = parse_hex_rgba(theme.bar_bg_color or "#000000")
     draw.rectangle([0, bar_y, theme.width, theme.height], fill=bg_rgba)
     if theme.stage_accent_color:
-        acc_rgba = parse_hex_rgba(theme.stage_accent_color)
-        draw.rectangle([0, bar_y, theme.width, bar_y + 6], fill=acc_rgba)
+        acc_rgb = parse_hex_rgba(theme.stage_accent_color)[:3]
+        draw.rectangle([0, bar_y, theme.width, bar_y + 5], fill=(*acc_rgb, 185))
 
     label = credit.display_text.strip() or (
         f"Source: {credit.platform} {credit.creator_handle}".strip()
@@ -141,20 +158,25 @@ def _draw_bottom_credit_bar(canvas: Image.Image, credit: CreditInfo, theme: Shor
         return
 
     font = _fit_font(draw, label, theme, max_width=theme.width - 140, start_size=30, min_size=22)
-    tw, th = _measure_text(draw, label, font)
-    # Place near upper area of bottom bar so YouTube Shorts bottom channel title never covers it
+    bb = draw.textbbox((0, 0), label, font=font)
+    tw, th = bb[2] - bb[0], bb[3] - bb[1]
+    pad_x, pad_y = 26, 11
+    pill_h = th + pad_y * 2
     tx = (theme.width - tw) // 2
-    ty = bar_y + 28
-    # Subtle pill badge behind attribution
-    pad_x, pad_y = 22, 10
+    if theme.bottom_bar_height <= 180:
+        # Cleanly center credit pill inside compact bottom bar with zero dead space
+        pill_y0 = bar_y + max(14, (theme.bottom_bar_height - pill_h) // 2)
+    else:
+        pill_y0 = bar_y + 26
+    ty = pill_y0 + pad_y
     draw.rounded_rectangle(
-        [tx - pad_x, ty - pad_y, tx + tw + pad_x, ty + th + pad_y],
-        radius=20,
-        fill=(28, 28, 34, 220),
-        outline=(80, 80, 92, 180),
+        [tx - pad_x, pill_y0, tx + tw + pad_x, pill_y0 + pill_h],
+        radius=22,
+        fill=(24, 28, 44, 235),
+        outline=(118, 126, 152, 200),
         width=2,
     )
-    draw.text((tx, ty), label, font=font, fill=(220, 225, 232, 235))
+    draw.text((tx - bb[0], ty - bb[1]), label, font=font, fill=(232, 236, 246, 245))
 
 
 def _draw_freeze_vignette(canvas: Image.Image, fx: VisualEffect, theme: ShortsTheme) -> None:
@@ -178,11 +200,13 @@ def _draw_freeze_vignette(canvas: Image.Image, fx: VisualEffect, theme: ShortsTh
     badge_text = fx.label.strip() if fx.label.strip() else "핵심 순간 포착"
     accent = parse_hex_rgba(fx.color)
     font = theme.load_font(34)
-    tw, th = _measure_text(draw, badge_text, font)
+    bb = draw.textbbox((0, 0), badge_text, font=font)
+    tw, th = bb[2] - bb[0], bb[3] - bb[1]
     bx, by = 44, theme.stage_y + 34
     icon_w = 28
+    pad_y = 14
     pill_w = icon_w + 16 + tw + 40
-    pill_h = th + 24
+    pill_h = th + pad_y * 2
     draw.rounded_rectangle(
         [bx, by, bx + pill_w, by + pill_h],
         radius=18,
@@ -195,7 +219,7 @@ def _draw_freeze_vignette(canvas: Image.Image, fx: VisualEffect, theme: ShortsTh
     icy = by + pill_h // 2
     draw.ellipse([icx - 11, icy - 11, icx + 11, icy + 11], outline=accent, width=3)
     draw.ellipse([icx - 5, icy - 5, icx + 5, icy + 5], fill=accent)
-    draw.text((bx + 20 + icon_w + 14, by + 10), badge_text, font=font, fill=accent)
+    draw.text((bx + 20 + icon_w + 14 - bb[0], by + pad_y - bb[1]), badge_text, font=font, fill=accent)
 
 
 def _draw_callout_circle(canvas: Image.Image, fx: VisualEffect, theme: ShortsTheme) -> None:
@@ -239,7 +263,11 @@ def _draw_callout_arrow(canvas: Image.Image, fx: VisualEffect, theme: ShortsThem
     sy = max(theme.stage_y + 90, min(theme.stage_y + theme.stage_height - 120, ty + dy))
 
     angle = math.atan2(ty - sy, tx - sx)
-    head_len = 46
+    # Pull tip slightly short of target center so the subject stays clearly visible
+    tip_pullback = 20
+    tx = int(tx - tip_pullback * math.cos(angle))
+    ty = int(ty - tip_pullback * math.sin(angle))
+    head_len = 44
     head_angle = math.radians(28)
     p1 = (
         int(tx - head_len * math.cos(angle - head_angle)),
@@ -259,18 +287,26 @@ def _draw_callout_arrow(canvas: Image.Image, fx: VisualEffect, theme: ShortsThem
     draw.polygon([(tx, ty), p1, p2], fill=color)
 
     if fx.label:
-        font = theme.load_font(38)
-        tw, th = _measure_text(draw, fx.label, font)
-        lx = max(36, min(theme.width - tw - 76, sx - tw // 2 - 20))
-        ly = max(theme.stage_y + 24, sy - th - 28)
+        font = theme.load_font(40)
+        bb = draw.textbbox((0, 0), fx.label, font=font)
+        tw, th = bb[2] - bb[0], bb[3] - bb[1]
+        pad_x, pad_y = 24, 14
+        pill_w, pill_h = tw + pad_x * 2, th + pad_y * 2
+        lx = max(36, min(theme.width - pill_w - 36, sx - pill_w // 2))
+        if dy > 0:
+            # Arrow points upward from (sx, sy); place label cleanly BELOW tail so shaft is never covered
+            ly = min(theme.stage_y + theme.stage_height - pill_h - 320, sy + 16)
+        else:
+            # Arrow points downward from (sx, sy); place label cleanly ABOVE tail
+            ly = max(theme.stage_y + 24, sy - pill_h - 16)
         draw.rounded_rectangle(
-            [lx, ly, lx + tw + 40, ly + th + 22],
+            [lx, ly, lx + pill_w, ly + pill_h],
             radius=18,
-            fill=(12, 12, 16, 232),
+            fill=(12, 12, 18, 238),
             outline=color,
             width=4,
         )
-        draw.text((lx + 20, ly + 9), fx.label, font=font, fill=color)
+        draw.text((lx + pad_x - bb[0], ly + pad_y - bb[1]), fx.label, font=font, fill=color)
 
 
 def _draw_thought_bubble(canvas: Image.Image, fx: VisualEffect, theme: ShortsTheme) -> None:
@@ -279,7 +315,8 @@ def _draw_thought_bubble(canvas: Image.Image, fx: VisualEffect, theme: ShortsThe
     draw = ImageDraw.Draw(canvas)
     anchor_x, anchor_y = _stage_point(theme, fx.target_x, fx.target_y)
     font = _fit_font(draw, fx.label, theme, max_width=460, start_size=40, min_size=28)
-    tw, th = _measure_text(draw, fx.label, font)
+    bb = draw.textbbox((0, 0), fx.label, font=font)
+    tw, th = bb[2] - bb[0], bb[3] - bb[1]
 
     pad_x, pad_y = 34, 22
     bw, bh = tw + pad_x * 2, th + pad_y * 2
@@ -310,7 +347,7 @@ def _draw_thought_bubble(canvas: Image.Image, fx: VisualEffect, theme: ShortsThe
         outline=(18, 18, 22, 255),
         width=6,
     )
-    draw.text((bx + pad_x, by + pad_y - 2), fx.label, font=font, fill=(18, 18, 24, 255))
+    draw.text((bx + pad_x - bb[0], by + pad_y - bb[1]), fx.label, font=font, fill=(18, 18, 24, 255))
 
 
 def _draw_reaction_badge(canvas: Image.Image, fx: VisualEffect, theme: ShortsTheme) -> None:
@@ -320,7 +357,8 @@ def _draw_reaction_badge(canvas: Image.Image, fx: VisualEffect, theme: ShortsThe
     tmp = Image.new("RGBA", (540, 200), (0, 0, 0, 0))
     td = ImageDraw.Draw(tmp)
     font = theme.load_font(44)
-    tw, th = _measure_text(td, fx.label, font)
+    bb = td.textbbox((0, 0), fx.label, font=font)
+    tw, th = bb[2] - bb[0], bb[3] - bb[1]
     pad_x, pad_y = 32, 18
     x0 = (540 - (tw + pad_x * 2)) // 2
     y0 = (200 - (th + pad_y * 2)) // 2
@@ -341,7 +379,7 @@ def _draw_reaction_badge(canvas: Image.Image, fx: VisualEffect, theme: ShortsThe
         outline=badge_color,
         width=2,
     )
-    td.text((x0 + pad_x, y0 + pad_y - 2), fx.label, font=font, fill=badge_color)
+    td.text((x0 + pad_x - bb[0], y0 + pad_y - bb[1]), fx.label, font=font, fill=badge_color)
 
     rotated = tmp.rotate(-9, resample=Image.Resampling.BICUBIC, expand=True)
     cx, cy = _stage_point(theme, fx.target_x, fx.target_y)
@@ -355,41 +393,101 @@ def _draw_subtitle(canvas: Image.Image, beat: Beat, theme: ShortsTheme) -> None:
     if not text:
         return
 
-    lines = wrap_korean_lines(text, max_chars_per_line=16, max_lines=2)
+    lines = wrap_korean_lines(text, max_chars_per_line=15, max_lines=2)
     if not lines:
         return
 
+    bg_rgb = parse_hex_rgba(theme.bar_bg_color or "#0A0C16")[:3]
+    # 1) Smooth cinema lower-third vignette seamlessly melting any lower blur band into the dark footer
+    veil_frac = 0.635 if theme.stage_accent_color else 0.70
+    veil_top = theme.stage_y + int(theme.stage_height * veil_frac)
+    veil_bottom = theme.stage_y + theme.stage_height
+    veil_h = max(1, veil_bottom - veil_top)
+    veil = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    vd = ImageDraw.Draw(veil)
+    for dy_px in range(veil_h):
+        frac = dy_px / veil_h
+        if theme.stage_accent_color:
+            # Smooth ease-out curve reaching full midnight opacity by 24% of the lower band (hides blur glow cleanly)
+            t = min(1.0, frac / 0.24)
+            alpha = int(round(255 * (t * t * (3.0 - 2.0 * t))))
+        else:
+            alpha = int(round(228 * (frac ** 1.35)))
+        vd.line([(0, veil_top + dy_px), (theme.width, veil_top + dy_px)], fill=(*bg_rgb, alpha))
+    canvas.alpha_composite(veil)
+
     draw = ImageDraw.Draw(canvas)
     fill_rgba = parse_hex_rgba(theme.color_for_role(beat.role))
-    # Keep clear of YouTube Shorts right-side action buttons (~150px margin on right)
-    safe_max_w = theme.width - 210
-    font_size = 64 if len(lines) == 1 else 58
+    # Keep generous symmetrical safe margins clear of YouTube Shorts right-side action buttons
+    safe_max_w = theme.width - 200
+    font_size = 76 if len(lines) == 1 else 70
+    stroke_w = 10
     fonts = [
-        _fit_font(draw, ln, theme, max_width=safe_max_w, start_size=font_size, min_size=40, stroke_width=10)
+        _fit_font(draw, ln, theme, max_width=safe_max_w, start_size=font_size, min_size=44, stroke_width=stroke_w)
         for ln in lines
     ]
 
-    metrics = [_measure_text(draw, ln, f, stroke_width=10) for ln, f in zip(lines, fonts)]
-    gap = 16
-    total_h = sum(h for _, h in metrics) + gap * (len(lines) - 1)
-    y_cursor = theme.subtitle_y - total_h // 2
+    bboxes = [draw.textbbox((0, 0), ln, font=f, stroke_width=stroke_w) for ln, f in zip(lines, fonts)]
+    sizes = [(bb[2] - bb[0], bb[3] - bb[1]) for bb in bboxes]
+    gap = 20
+    total_h = sum(h for _, h in sizes) + gap * (len(lines) - 1)
+    y_top = theme.subtitle_y - total_h // 2
 
-    # Slightly bias center-left by 24px so right-hand Shorts icons never clip long captions
-    center_x = theme.width // 2 - 20
-    for ln, f, (w, h) in zip(lines, fonts, metrics):
-        x = max(54, center_x - w // 2)
+    # Always symmetrically dead-center on canvas (with safe_max_w guaranteeing right-edge UI clearance)
+    center_x = theme.width // 2
+
+    # Compute exact ink positions & exact combined ink bounding box for symmetrical pill centering
+    placements: list[tuple[str, Any, int, int]] = []
+    ink_x0, ink_y0 = theme.width, theme.height
+    ink_x1, ink_y1 = 0, 0
+    y_cursor = y_top
+    for ln, f, bb, (w, h) in zip(lines, fonts, bboxes, sizes):
+        px = (center_x - w // 2) - bb[0]
+        py = y_cursor - bb[1]
+        placements.append((ln, f, px, py))
+        actual_bb = draw.textbbox((px, py), ln, font=f, stroke_width=stroke_w)
+        ink_x0 = min(ink_x0, actual_bb[0])
+        ink_y0 = min(ink_y0, actual_bb[1])
+        ink_x1 = max(ink_x1, actual_bb[2])
+        ink_y1 = max(ink_y1, actual_bb[3])
+        y_cursor += h + gap
+
+    # Clean dark rounded broadcast telop pill symmetrically fitted around exact glyph ink
+    pad_x, pad_y = 42, 22
+    half_w = max(center_x - ink_x0, ink_x1 - center_x) + pad_x
+    half_w = min(half_w, (theme.width // 2) - 56)
+    box_x0 = center_x - half_w
+    box_x1 = center_x + half_w
+    box_y0 = ink_y0 - pad_y
+    box_y1 = ink_y1 + pad_y
+    plate = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    pd = ImageDraw.Draw(plate)
+    pd.rounded_rectangle(
+        [box_x0 + 4, box_y0 + 7, box_x1 + 4, box_y1 + 7],
+        radius=28,
+        fill=(0, 0, 0, 150),
+    )
+    pd.rounded_rectangle(
+        [box_x0, box_y0, box_x1, box_y1],
+        radius=28,
+        fill=(10, 14, 26, 236),
+        outline=(228, 236, 252, 145),
+        width=3,
+    )
+    canvas.alpha_composite(plate)
+
+    for ln, f, px, py in placements:
         _draw_stroked_text_with_shadow(
             canvas,
-            (x, y_cursor),
+            (px, py),
             ln,
             f,
             fill_rgba=fill_rgba,
-            stroke_width=10,
+            stroke_width=stroke_w,
             stroke_rgba=(0, 0, 0, 255),
-            shadow_offset=(0, 7),
-            shadow_blur=9,
+            shadow_offset=(0, 6),
+            shadow_blur=8,
         )
-        y_cursor += h + gap
 
 
 def render_beat_overlay_png(

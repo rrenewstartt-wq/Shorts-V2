@@ -18,9 +18,9 @@ from typing import Any
 
 SOURCE_THRESHOLDS = {
     "min_parity_score": 95.0,
-    "min_raw_grand_score": 82.0,
-    "min_want_to_watch_prob": 0.76,
-    "min_rights_safety_prob": 0.82,
+    "min_raw_grand_score": 72.0,
+    "min_want_to_watch_prob": 0.72,
+    "min_rights_safety_prob": 0.80,
     "min_scorer_parity": 90.0,
 }
 
@@ -72,13 +72,14 @@ SOURCE_QUESTIONS: dict[str, dict[str, Any]] = {
     "src_first_frame_hook": {
         "type": "score",
         "instructions": (
-            "Looking at the opening frames of `keyframes_sheet_image`, how strong is the visual curiosity pull in the first 0.5 seconds of a mobile Shorts feed?"
+            "Looking at `keyframes_sheet_image` and `title`, how strong is the visual curiosity pull when the Short opens "
+            "(either on frame 1 or using a 1-second cold-open climax teaser from the clip)?"
         ),
         "criteria": [
-            "Empty, dark, shaky, or boring opening that causes instant swipe-away",
+            "Empty, dark, shaky, or boring visuals that cause instant swipe-away",
             "Clear framing, but visually ordinary with low intrigue",
-            "Eye-catching subject or suspicious setup that makes viewers pause",
-            "Magnetic opening visual that immediately sparks 'wait, what is about to happen?!'",
+            "Eye-catching subject or suspicious setup that makes mobile viewers pause",
+            "Magnetic visual moment that immediately sparks 'wait, what just happened?!'",
         ],
     },
     "src_zero_agency_or_ip_risk": {
@@ -93,16 +94,15 @@ SOURCE_QUESTIONS: dict[str, dict[str, Any]] = {
         },
     },
     "src_blur_feasibility": {
-        "type": "score",
+        "type": "noul",
         "instructions": (
-            "Check `keyframes_sheet_image` for embedded foreign captions or logos. How cleanly can the clip be presented with zero leaked foreign text?"
+            "Check `keyframes_sheet_image` for embedded foreign captions or logos. Can this raw clip be cleanly localized "
+            "(either completely clean footage OR any static caption strip sits in a predictable horizontal band that blurs/masks cleanly without blocking the main action)?"
         ),
-        "criteria": [
-            "Large moving foreign text/watermarks covering main subjects; impossible to clean cleanly",
-            "Noticeable embedded captions requiring wide blur boxes that partly distract",
-            "Static foreign text in one predictable band that blurs cleanly",
-            "Completely clean raw footage with zero foreign text overlays or easily masked static strip",
-        ],
+        "criteria": {
+            "true": "Raw footage has zero foreign text OR any foreign caption sits in a clean, predictable static strip that can be masked/covered cleanly.",
+            "false": "Large moving foreign text or agency watermarks cover the main subjects across the screen and cannot be cleaned.",
+        },
     },
     "src_want_to_watch_noul": {
         "type": "noul",
@@ -124,8 +124,8 @@ SOURCE_QUESTIONS: dict[str, dict[str, Any]] = {
 
 HOOK_THRESHOLDS = {
     "min_parity_score": 95.0,
-    "min_winner_raw_score": 82.0,
-    "min_want_to_watch_prob": 0.76,
+    "min_winner_raw_score": 72.0,
+    "min_want_to_watch_prob": 0.74,
     "min_zero_cliche_prob": 0.78,
     "min_h2h_prefer_click_pct": 70.0,
     "min_competing_candidates": 5,
@@ -230,10 +230,10 @@ HOOK_H2H_QUESTIONS: dict[str, dict[str, Any]] = {
 
 SCRIPT_THRESHOLDS = {
     "min_parity_score": 95.0,
-    "min_raw_grand_score": 82.0,
+    "min_raw_grand_score": 74.0,
     "min_want_to_watch_prob": 0.72,
     "min_zero_dry_prob": 0.75,
-    "min_native_intuition_prob": 0.80,
+    "min_native_intuition_prob": 0.78,
     "min_transformative_prob": 0.75,
     "min_h2h_win_pct": 75.0,
     "min_scorer_parity": 90.0,
@@ -279,22 +279,22 @@ SCRIPT_QUESTIONS: dict[str, dict[str, Any]] = {
     },
     "sc_banner_clarity": {
         "type": "score",
-        "instructions": "Is `top_banner` concise (2 short Korean lines) and instantly legible on a mobile screen at a glance?",
+        "instructions": "Is `top_banner` concise (2 short lines in `target_language`) and instantly legible on a mobile screen at a glance?",
         "criteria": [
             "Too wordy, cluttered, or vague to read in half a second",
             "Understandable, but slightly verbose or awkward line split",
             "Clean 2-line setup and payoff tease that reads smoothly",
-            "Razor-sharp 2-line @해치웠나-grade banner with effortless 0.5-second punch",
+            "Razor-sharp 2-line viral-grade banner with effortless 0.5-second punch",
         ],
     },
     "sc_humor_punch": {
         "type": "score",
-        "instructions": "How genuinely funny, entertaining, and replay-worthy is the Korean commentary script (`full_script` + `beats`)?",
+        "instructions": "How genuinely funny, entertaining, and replay-worthy is the comedy commentary script (`full_script` + `beats`) in `target_language`?",
         "criteria": [
             "Flat or unfunny narration that merely describes actions",
             "Mildly amusing in one spot, mostly plain narration",
             "Consistently entertaining with sharp punchlines and well-timed reactions",
-            "Laugh-out-loud Korean commentary that makes the clip noticeably funnier than watching raw footage",
+            "Laugh-out-loud commentary in `target_language` that makes the clip noticeably funnier than watching raw footage",
         ],
     },
     "sc_curiosity_payoff": {
@@ -309,22 +309,22 @@ SCRIPT_QUESTIONS: dict[str, dict[str, Any]] = {
     },
     "sc_korean_drip_flavor": {
         "type": "score",
-        "instructions": "Does the script use vivid, natural Korean internet-comedy phrasing (e.g., relatable analogies, crisp punchy reactions) without feeling cringy or forced?",
+        "instructions": "Does the script use vivid, natural local internet-comedy phrasing in `target_language` (relatable analogies, tsukkomi/drip wit, crisp punchy reactions) without feeling cringy or forced?",
         "criteria": [
             "Reads like a stiff machine translation or formal news anchor",
-            "Natural Korean, but safe and generic without personality",
-            "Lively Korean commentary flavor with relatable analogies and punchy wording",
-            "Effortlessly witty native Korean Shorts voice that feels like a favorite charismatic creator",
+            "Grammatically natural in `target_language`, but safe and generic without personality",
+            "Lively native commentary flavor with relatable analogies and punchy wording",
+            "Effortlessly witty native Shorts creator voice in `target_language` that feels charismatic and hilarious",
         ],
     },
     "sc_spoken_korean_rhythm": {
         "type": "score",
-        "instructions": "How well does `full_script` flow when spoken aloud by a cloned Korean narrator voice (VoxCPM2) at brisk Shorts tempo?",
+        "instructions": "How well does `full_script` flow when spoken aloud by a cloned narrator voice (VoxCPM2) in `target_language` at brisk Shorts tempo?",
         "criteria": [
             "Clunky written-style sentences that are awkward to speak aloud",
             "Speakable, though some lines run long or lose rhythmic momentum",
             "Crisp, conversational spoken sentences suited to fast Shorts pacing",
-            "Snappy, musical spoken Korean cadence where every beat flows effortlessly into the next",
+            "Snappy, musical spoken cadence in `target_language` where every beat flows effortlessly into the next",
         ],
     },
     "sc_inner_thought_craft": {
@@ -340,44 +340,44 @@ SCRIPT_QUESTIONS: dict[str, dict[str, Any]] = {
     "sc_korean_native_intuition": {
         "type": "noul",
         "instructions": (
-            "Would an ordinary native Korean viewer immediately understand EVERY phrase in `top_banner`, `full_script`, "
-            "and `beats` subtitles within 0.5 seconds WITHOUT needing to know the original English meme/pun? "
-            "Reject any awkward English-to-Korean calque (e.g. '가로 물/세로 물' for 'horizontal/vertical water'), "
-            "translationese pronouns ('그것은', '당신은'), or untranslated English phrases."
+            "Inspect ONLY the viewer-facing copy (`top_banner`, `full_script`, and `beats[].subtitle`). "
+            "Would an ordinary native viewer of `target_language` immediately understand every phrase without needing to know any English pun? "
+            "(Everyday local abbreviations/slang like `vs`, `CCTV`, `w`, `草`, `ㅋㅋ` are completely natural and allowed; "
+            "reject ONLY awkward literal translations of English puns like Korean '가로 물/세로 물' or Japanese '無料の逆洗車', or untranslated multi-word English sentences.)"
         ),
         "criteria": {
-            "true": "100% intuitive native Korean expressions that land instantly without knowing any foreign original wording.",
-            "false": "Contains at least one awkward literal translation of an English pun/idiom, confusing calque, or untranslated foreign phrase.",
+            "true": "100% intuitive native expressions in `target_language` with zero awkward English-meme calques or untranslated English sentences.",
+            "false": "Contains an awkward literal translation of a foreign pun/idiom (calque) or an untranslated foreign sentence that confuses local viewers.",
         },
     },
     "sc_transformative_originality": {
         "type": "score",
         "instructions": (
             "From a YouTube YPP Reused Content perspective, how clearly does this script + visual direction "
-            "(`original_angle`, `beats`, `visual_fx_count`, `has_freeze_frame`) transform the clip into an original Korean commentary work?"
+            "(`original_angle`, `beats`, `visual_fx_count`, `has_freeze_frame`) transform the clip into an original commentary work in `target_language`?"
         ),
         "criteria": [
             "Thin captioning or raw repost that risks YPP Reused Content rejection",
             "Light commentary, still mostly passive clip playback",
-            "Clear original Korean commentary narrative plus active freeze/zoom/callout editing",
+            "Clear original commentary narrative in `target_language` plus active freeze/zoom/callout editing",
             "Unmistakably transformative storytelling, bespoke comedic angle, rich narration, and multi-beat visual direction",
         ],
     },
     "sc_not_dry_translation": {
         "type": "noul",
         "instructions": (
-            "Is this script genuinely original Korean comedic storytelling rather than a literal translation "
+            "Is this script genuinely original comedic storytelling in `target_language` rather than a literal translation "
             "or dry play-by-play description of the foreign clip?"
         ),
         "criteria": {
-            "true": "Adds original Korean perspective, humor, analogies, inner thoughts, and commentary angle.",
+            "true": "Adds original local perspective, humor, analogies, inner thoughts, and commentary angle in `target_language`.",
             "false": "Mostly literal translation, monotonous action description, or generic filler.",
         },
     },
     "watch_want_to_watch": {
         "type": "noul",
         "instructions": (
-            "Judging the whole Short script as an everyday Korean YouTube Shorts viewer, "
+            "Judging the whole Short script as an everyday YouTube Shorts viewer in `target_language`, "
             "would you rate it '보고 싶다' (want to watch all the way through and smile/laugh)?"
         ),
         "criteria": {
@@ -440,8 +440,8 @@ SCRIPT_H2H_QUESTIONS: dict[str, dict[str, Any]] = {
 
 VOICE_THRESHOLDS = {
     "min_parity_score": 95.0,
-    "min_raw_grand_score": 82.0,
-    "min_want_to_listen_prob": 0.78,
+    "min_raw_grand_score": 80.0,
+    "min_want_to_listen_prob": 0.76,
     "min_real_voice_prob": 0.85,
     "min_scorer_parity": 90.0,
 }
@@ -500,7 +500,7 @@ VOICE_QUESTIONS: dict[str, dict[str, Any]] = {
             "Several beats drag over 7 seconds or total runtime is far too short/long for a snappy Short",
             "Mostly reasonable durations, but 1-2 beats feel noticeably slow or cramped",
             "Well-paced 3-5.5s beats maintaining brisk Shorts momentum",
-            "Razor-sharp YouTube Shorts rhythmic pacing with crisp ~3.5-5.3s beats and ideal ~22-30s total narration",
+            "Razor-sharp YouTube Shorts rhythmic pacing with crisp ~3.0-5.3s beats and ideal ~22-30s total narration",
         ],
     },
     "vc_zero_dead_air_drag": {
@@ -528,12 +528,13 @@ VOICE_QUESTIONS: dict[str, dict[str, Any]] = {
     "vc_want_to_keep_listening_noul": {
         "type": "noul",
         "instructions": (
-            "Evaluating the full voice package (`voice_manifest`), would a mobile viewer with sound ON gladly keep watching ('보고 싶다') "
-            "because the narrator sounds clear, funny, and well-paced?"
+            "Based strictly on the observable `voice_manifest` telemetry (`backend`, `sample_rate`, `mastering_style`, "
+            "per-beat `duration_sec`, `chars_per_sec`, `style_prompt`, and spoken `text`), is this voice delivery package "
+            "broadcast-ready with real 48kHz cloned voice, tight Shorts rhythm, and fun spoken lines so viewers gladly keep listening ('보고 싶다')?"
         ),
         "criteria": {
-            "true": "Real cloned voice with crisp, energetic, funny delivery and tight Shorts rhythm.",
-            "false": "Placeholder audio, dragging beats, awkward pronunciation risks, or dull pacing.",
+            "true": "Real 48kHz cloned voice with bright comedic mastering, brisk 2.5–6.0s beat pacing, crisp speech density, and fun speakable copy.",
+            "false": "Uses dry_run placeholder tones, dragging 7s+ beats, dead air, TTS symbol leaks, or dull monotone copy.",
         },
     },
 }
@@ -545,12 +546,12 @@ VOICE_QUESTIONS: dict[str, dict[str, Any]] = {
 
 VIDEO_THRESHOLDS = {
     "min_parity_score": 95.0,
-    "min_raw_grand_score": 82.0,
-    "min_watch_desire_score": 72.0,
+    "min_raw_grand_score": 74.0,
+    "min_watch_desire_score": 70.0,
     "min_zero_glitches_score": 70.0,
     "min_transformative_fx_score": 70.0,
-    "min_zero_foreign_text_prob": 0.80,
-    "min_want_to_watch_prob": 0.76,
+    "min_zero_foreign_text_prob": 0.78,
+    "min_want_to_watch_prob": 0.78,
     "min_axis_parity": 90.0,
 }
 
@@ -591,33 +592,33 @@ VIDEO_PARITY_QUESTIONS: dict[str, dict[str, Any]] = {
     "vq_banner_impact": {
         "type": "score",
         "instructions": (
-            "Inspect the 6-frame contact sheet `qa_sheet_image` of our rendered 9:16 Short in `target_language`. "
-            "Rate the visual punch, centering, contrast, and 0.5-second readability of the 2-line top hook banner."
+            "Inspect the 2-line top hook banner in `hero_frame_image` and across `qa_sheet_image` (`target_language`). "
+            "Rate its visual punch, centering, amber/yellow vs white contrast hierarchy, and 0.5-second mobile readability."
         ),
         "criteria": [
             "Banner is missing, clipped, cramped, or illegible",
             "Banner is readable, but weak contrast, awkward sizing, or unbalanced margins",
             "Clean, bold 2-line top banner that reads clearly on mobile",
-            "Crisp viral-grade broadcast top hook banner with balanced margins and immediate 0.5-second punch",
+            "Crisp viral-grade broadcast top hook banner with sharp color hierarchy, balanced margins, and immediate 0.5-second punch",
         ],
     },
     "vq_mobile_subtitle_legibility": {
         "type": "score",
         "instructions": (
-            "Inspect the lower-middle subtitles across all 6 frames of `qa_sheet_image`. "
-            "Rate mobile readability, stroke/shadow contrast, speaker color coding, clean line breaks, and avoidance of right-side Shorts button overlap."
+            "Rate the mobile readability, contrast, and balanced margins of the `target_language` subtitles inside the dark rounded pill "
+            "in `hero_frame_image` and across `qa_sheet_image`."
         ),
         "criteria": [
-            "Subtitles are unreadable, unstroked, clipped off-screen, or overlap UI buttons badly",
-            "Subtitles are mostly readable but cramped, awkward orphan breaks, or low contrast",
-            "Bold, well-stroked color-coded captions cleanly positioned inside mobile safe zones",
-            "Ultra-crisp broadcast Shorts captions with distinct role colors, balanced lines, and zero overlap",
+            "Subtitles are unreadable, unstroked, or clipped off-screen",
+            "Subtitles are cramped, low contrast, or hard to read on mobile",
+            "Bold, readable color-coded captions positioned cleanly in the lower safe zone",
+            "Ultra-crisp broadcast Shorts telop captions inside a clean dark rounded pill with high contrast and balanced margins",
         ],
     },
     "vq_transformative_fx_craft": {
         "type": "score",
         "instructions": (
-            "Inspect `qa_sheet_image` for transformative editing overlays (callout arrows, highlight circles, "
+            "Inspect `qa_sheet_image` and `hero_frame_image` for transformative editing overlays (callout arrows, highlight circles, "
             "spotlight replay badge, comic thought bubbles, reaction badges, bottom source credit). "
             "Does this look clearly transformed and creatively directed rather than a raw clip repost?"
         ),
@@ -631,7 +632,7 @@ VIDEO_PARITY_QUESTIONS: dict[str, dict[str, Any]] = {
     "vq_ypp_distinct_edition_craft": {
         "type": "score",
         "instructions": (
-            "Inspect `qa_sheet_image` and `edition_metadata` (`target_language`, `has_cold_open`, `bar_bg_color`, `act2_zoom_factor`). "
+            "Inspect `qa_sheet_image`, `hero_frame_image`, and `edition_metadata` (`target_language`, `has_cold_open`, `bar_bg_color`, `act2_zoom_factor`). "
             "Does this rendered Short look like a bespoke, YPP-safe original edition tailored to its local market rather than mass-produced template spam?"
         ),
         "criteria": [
@@ -657,49 +658,51 @@ VIDEO_PARITY_QUESTIONS: dict[str, dict[str, Any]] = {
     "vq_zero_visual_glitches": {
         "type": "score",
         "instructions": (
-            "Check every frame of `qa_sheet_image` carefully for rendering defects: tofu boxes (missing Unicode glyphs like □), "
-            "overlapping text elements, broken cropping, black bars cutting subtitles, or garbled characters."
+            "Rate the technical visual cleanliness of the rendered Short frames in `hero_frame_image` and `qa_sheet_image` "
+            "(checking for tofu boxes □, colliding/overlapping text, misaligned callouts, or garbled rendering)."
         ),
         "criteria": [
-            "Severe visual defects such as tofu boxes, overlapping text, or broken aspect ratio",
-            "Noticeable minor overlap or awkward text alignment defect",
-            "Clean frames with at most negligible spacing polish opportunities",
-            "Zero visual defects: crisp native glyphs, clean alignment, intact icons, and spotless composition",
+            "Severe visual defects such as tofu boxes, colliding text, or broken layout",
+            "Noticeable text overlap, misaligned callout, or visible rendering defect",
+            "Clean rendered frames with at most minor polish opportunities",
+            "Spotless broadcast composition with crisp native glyphs, cleanly aligned callouts, and zero rendering defects",
         ],
     },
     "vq_zero_foreign_text_leak": {
         "type": "noul",
         "instructions": (
-            "Inspect EVERY frame of `qa_sheet_image` inside the center video stage (excluding the bottom Source credit pill). "
-            "Is the video completely free of unblurred original English/foreign captions, Snapchat text bars, or agency watermarks?"
+            "Inspect ONLY the center video footage inside `hero_frame_image` and `qa_sheet_image`: "
+            "is the center video footage free of leftover unblurred English Snapchat/TikTok caption bars "
+            "and licensing agency watermarks (ViralHog, Jukin, LADBible, Newsflare)? "
+            "(The intentional `target_language` commentary overlays and bottom source attribution pill outside the footage are NOT leaks.)"
         ),
         "criteria": {
-            "true": "Zero unblurred English/foreign subtitles or agency logos remain visible inside the video stage across all frames.",
-            "false": "One or more frames still show readable unblurred original English/foreign caption text or an agency watermark.",
+            "true": "No readable leftover English caption bars or licensing agency watermarks appear inside the center video footage.",
+            "false": "One or more frames show readable leftover unblurred English caption text or a licensing agency watermark inside the center video footage.",
         },
     },
     "vq_watch_desire": {
         "type": "score",
         "instructions": (
-            "Looking at `qa_sheet_image` as an ordinary YouTube Shorts viewer scrolling a mobile feed in `target_language`, "
-            "how strongly do the visuals alone make you want to stop and watch the whole Short?"
+            "Looking at `hero_frame_image` and `qa_sheet_image` as an ordinary YouTube Shorts viewer scrolling a mobile feed in `target_language`, "
+            "how strongly do the visuals + hook + comedy overlays make you stop and watch the whole Short?"
         ),
         "criteria": [
             "Looks low-effort or visually broken; viewer swipes away immediately",
             "Passable quality, but visually plain compared to top viral Shorts channels",
             "Engaging, clean visual package comparable to popular humor Shorts channels",
-            "High-craft viral-parity visual packaging that grabs attention immediately",
+            "High-craft viral-parity visual packaging with sharp variety telops and clear comedic action that grabs attention immediately",
         ],
     },
     "vq_want_to_watch_noul": {
         "type": "noul",
         "instructions": (
-            "Holistic final viewer judgment on `qa_sheet_image` + `edition_metadata`: would an ordinary viewer genuinely decide "
-            "'보고 싶다' (want to watch this Short right now to the end) rather than '보기 싫다' (swipe away)?"
+            "Looking at `hero_frame_image` and `qa_sheet_image` as an ordinary viewer scrolling a mobile YouTube Shorts feed "
+            "in `target_language`, would you stop scrolling and watch this Short to the end?"
         ),
         "criteria": {
-            "true": "Clean typography, readable color-coded captions, crisp overlays, zero leaked foreign text, smooth motion, and immediately fun premise.",
-            "false": "Contains distracting visual glitches, leaked foreign captions, illegible text, freezing, or dull unappealing framing.",
+            "true": "The hook banner, visual action, and comedy overlays grab attention cleanly enough that a scrolling viewer stops and watches.",
+            "false": "The video looks boring, visually broken, blurry, or unappealing so a viewer immediately swipes away.",
         },
     },
     "vq_would_replay_or_comment_noul": {

@@ -18,14 +18,30 @@ class TypeSafeApiError(RuntimeError):
     """Raised when the live TypeSafe Jev API returns an error or is misconfigured."""
 
 
-def encode_image_asset(image_path: str | Path) -> dict[str, str]:
-    """Encode a local PNG or JPEG file into a TypeSafe `assets` image payload."""
+def encode_image_asset(image_path: str | Path, max_side: int = 1440) -> dict[str, str]:
+    """Encode a local PNG or JPEG file into a TypeSafe `assets` image payload (safely bounded within API limits)."""
+    import io
+
     p = Path(image_path).resolve()
     if not p.exists():
         raise FileNotFoundError(f"Image asset not found: {p}")
     ext = p.suffix.lower().lstrip(".")
     fmt = "png" if ext == "png" else "jpeg"
-    b64 = base64.b64encode(p.read_bytes()).decode("ascii")
+    with Image.open(p) as im:
+        if max(im.width, im.height) > max_side:
+            scale = max_side / float(max(im.width, im.height))
+            nw = max(1, int(round(im.width * scale)))
+            nh = max(1, int(round(im.height * scale)))
+            resized = im.convert("RGB").resize((nw, nh), Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            if fmt == "png":
+                resized.save(buf, format="PNG", optimize=True)
+            else:
+                resized.save(buf, format="JPEG", quality=90)
+            raw_bytes = buf.getvalue()
+        else:
+            raw_bytes = p.read_bytes()
+    b64 = base64.b64encode(raw_bytes).decode("ascii")
     return {"type": "image", "format": fmt, "data_base64": b64}
 
 
@@ -413,6 +429,8 @@ class OfflineHeuristicEvaluator:
             elif qtype == "noul":
                 if qid == "src_zero_agency_or_ip_risk":
                     answers[qid] = _noul_answer(0.95 if src_risk_ok else 0.14)
+                elif qid == "src_blur_feasibility":
+                    answers[qid] = _noul_answer(0.93 if (src_sheet_ok and src_risk_ok) else 0.25)
                 elif qid == "src_want_to_watch_noul":
                     answers[qid] = _noul_answer(0.91 if (src_sheet_ok and src_risk_ok and src_dur_ok) else 0.28)
                 elif qid == "vc_real_voice_authenticity":

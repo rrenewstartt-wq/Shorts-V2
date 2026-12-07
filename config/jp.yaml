@@ -61,9 +61,9 @@ render:
   crf: 19
   preset: "medium"
   audio_bitrate: "192k"
-  top_bar_height: 360
-  bottom_bar_height: 240
-  subtitle_y: 1390
+  top_bar_height: 340
+  bottom_bar_height: 150
+  subtitle_y: 1500
   # Distinct Japanese Variety-Telop Palette (YPP-distinct from KR edition)
   bar_bg_color: "#0D1120"
   stage_accent_color: "#FF4D6D"
@@ -72,11 +72,11 @@ render:
   role_colors:
     narrator: "#FFFFFF"
     dialogue: "#FFE14D"
-    inner_thought: "#FF5C8A"
+    inner_thought: "#FFB3D9"
     punchline: "#38F2FF"
     cta: "#FFB703"
-  video_eq_filter: "eq=contrast=1.05:saturation=1.10:brightness=0.01"
-  act2_zoom_factor: 1.30
+  video_eq_filter: "hqdn3d=1.2:1.2:2.5:2.5,cas=0.55,eq=contrast=1.07:saturation=1.12:brightness=0.015"
+  act2_zoom_factor: 1.18
   cold_open_climax_sec: 1.0
   source_audio_duck_db: -18.0
   source_audio_normal_db: -6.0

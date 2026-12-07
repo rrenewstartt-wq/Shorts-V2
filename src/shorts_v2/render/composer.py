@@ -18,7 +18,12 @@ from shorts_v2.models import (
 from shorts_v2.render.overlays import render_beat_overlay_png
 from shorts_v2.render.sfx import synthesize_sfx
 from shorts_v2.render.theme import ShortsTheme
-from shorts_v2.utils.media import build_contact_sheet, probe_media, run_ffmpeg
+from shorts_v2.utils.media import (
+    build_contact_sheet,
+    pick_sharp_beat_timestamps,
+    probe_media,
+    run_ffmpeg,
+)
 from shorts_v2.utils.text import estimate_korean_speech_duration, format_srt_timestamp
 
 
@@ -120,8 +125,11 @@ class ShortsComposer:
         self._write_upload_pack(upload_pack, plan)
 
         qa_png = episode_dir / "qa_frames.png"
-        # Sample right inside each beat's midpoint (up to 6 frames) so QA shows every key overlay!
-        qa_ts = [round((s + e) / 2.0, 2) for _, s, e, _ in overlay_pngs[:6]]
+        # Sample the sharpest frame inside each beat window (up to 6 frames) so QA shows crisp overlays & action
+        qa_ts = pick_sharp_beat_timestamps(
+            final_mp4,
+            [(s, e) for _, s, e, _ in overlay_pngs[:6]],
+        )
         build_contact_sheet(final_mp4, qa_png, timestamps=qa_ts, cols=3, tile_width=360)
 
         final_probe = probe_media(final_mp4)
@@ -346,15 +354,15 @@ class ShortsComposer:
             use_blend = act["blend"] > 0.5
             act_dur = round((a_end - a_start) / a_speed, 3)
 
-            # Linear frame-blending via `framerate` produces silky 30fps slow-mo without `minterpolate` hangs
+            # Edge-preserving 30fps blend prevents double-exposure ghosting on fast camera pans
             interp = (
-                f",framerate=fps={fps}:interp_start=0:interp_end=255:scene=100"
+                f",framerate=fps={fps}:interp_start=90:interp_end=165:scene=80"
                 if use_blend
                 else f",fps={fps}"
             )
             fg.append(
                 f"[{idx}:v]trim=start={a_start:.3f}:end={a_end:.3f},"
-                f"setpts=(PTS-STARTPTS)/{a_speed:.4f}{interp}{eq_filter},format=yuv420p[raw_{idx}]"
+                f"setpts=(PTS-STARTPTS)/{a_speed:.4f}{interp},format=yuv420p[raw_{idx}]"
             )
 
             if is_landscape:
@@ -364,12 +372,12 @@ class ShortsComposer:
                     f"crop={stage_w}:{stage_h},boxblur=24:2,eq=brightness=-0.12[bg_fit_{idx}]"
                 )
                 fg.append(
-                    f"[fg_src_{idx}]scale={stage_w}:{stage_h}:force_original_aspect_ratio=decrease[fg_fit_{idx}]"
+                    f"[fg_src_{idx}]scale={stage_w}:{stage_h}:force_original_aspect_ratio=decrease:flags=lanczos[fg_fit_{idx}]"
                 )
                 fg.append(f"[bg_fit_{idx}][fg_fit_{idx}]overlay=(W-w)/2:(H-h)/2[st0_{idx}]")
             else:
                 fg.append(
-                    f"[raw_{idx}]scale={stage_w}:{stage_h}:force_original_aspect_ratio=increase,"
+                    f"[raw_{idx}]scale={stage_w}:{stage_h}:force_original_aspect_ratio=increase:flags=lanczos,"
                     f"crop={stage_w}:{stage_h}[st0_{idx}]"
                 )
 
@@ -386,9 +394,13 @@ class ShortsComposer:
                 cx = max(0, min(zw - stage_w, int(round((zw - stage_w) * a_tx))))
                 cy = max(0, min(zh - stage_h, int(round((zh - stage_h) * a_ty))))
                 fg.append(
-                    f"[{cur}]scale={zw}:{zh}:flags=bicubic,crop={stage_w}:{stage_h}:{cx}:{cy}[stz_{idx}]"
+                    f"[{cur}]scale={zw}:{zh}:flags=lanczos,crop={stage_w}:{stage_h}:{cx}:{cy}[stz_{idx}]"
                 )
                 cur = f"stz_{idx}"
+
+            if eq_filter:
+                fg.append(f"[{cur}]{eq_filter.lstrip(',')}[steq_{idx}]")
+                cur = f"steq_{idx}"
 
             v_act = f"vact_{idx}"
             fg.append(

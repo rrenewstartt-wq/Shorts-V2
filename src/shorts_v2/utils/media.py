@@ -148,7 +148,7 @@ def build_contact_sheet(
     cols: int = 3,
     tile_width: int = 360,
 ) -> Path:
-    """Render a timestamped visual QA grid from a finished Short MP4."""
+    """Render a high-clarity timestamped visual QA grid from a finished Short MP4."""
     probe = probe_media(video_path)
     duration = max(0.5, probe.duration_sec)
     if not timestamps:
@@ -177,7 +177,7 @@ def build_contact_sheet(
                     "-frames:v",
                     "1",
                     "-vf",
-                    f"scale={tile_width}:-2",
+                    f"scale={tile_width}:-2:flags=lanczos",
                     str(jpg),
                 ]
             )
@@ -190,25 +190,143 @@ def build_contact_sheet(
 
         tw, th = tiles[0][1].size
         rows = math.ceil(len(tiles) / cols)
-        pad = 16
-        sheet = Image.new("RGB", (cols * tw + (cols + 1) * pad, rows * th + (rows + 1) * pad), (18, 18, 22))
+        pad = 20
+        header_h = 28
+        sheet = Image.new(
+            "RGB",
+            (cols * tw + (cols + 1) * pad, rows * (th + header_h) + (rows + 1) * pad),
+            (18, 18, 24),
+        )
         draw = ImageDraw.Draw(sheet)
         font = ImageFont.load_default()
 
         for i, (ts, img) in enumerate(tiles):
             r, c = divmod(i, cols)
             x = pad + c * (tw + pad)
-            y = pad + r * (th + pad)
-            sheet.paste(img, (x, y))
-            label = f"t={ts:.2f}s"
-            draw.rectangle([x + 8, y + 8, x + 98, y + 32], fill=(0, 0, 0))
-            draw.text((x + 14, y + 14), label, fill=(255, 230, 0), font=font)
+            y = pad + r * (th + header_h + pad)
+            label = f"#{i + 1}  {ts:05.2f}s"
+            draw.text((x + 6, y + 6), label, fill=(195, 205, 225), font=font)
+            sheet.paste(img, (x, y + header_h))
 
         sheet.save(out_path, format="PNG")
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
     return out_path
+
+
+def extract_hero_frame(
+    video_path: str | Path,
+    output_image: str | Path,
+    timestamp_sec: float | None = None,
+    width: int = 540,
+) -> Path:
+    """Extract a crisp, sharp full-detail frame (540x960) for multimodal typography & glitch inspection."""
+    import numpy as np
+
+    probe = probe_media(video_path)
+    dur = max(0.5, probe.duration_sec)
+    out_path = Path(output_image)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    if timestamp_sec is not None:
+        candidates = [timestamp_sec]
+    else:
+        candidates = [
+            round(min(dur - 0.3, max(1.2, dur * frac)), 2)
+            for frac in (0.12, 0.42, 0.62)
+        ]
+
+    best_img: Image.Image | None = None
+    best_sharp = -1.0
+    tmp_path = out_path.with_suffix(".tmp.png")
+    try:
+        for ts in candidates:
+            run_ffmpeg(
+                [
+                    "-y",
+                    "-ss",
+                    f"{ts:.3f}",
+                    "-i",
+                    str(video_path),
+                    "-frames:v",
+                    "1",
+                    "-vf",
+                    f"scale={width}:-2:flags=lanczos",
+                    str(tmp_path),
+                ]
+            )
+            if tmp_path.exists():
+                with Image.open(tmp_path) as im:
+                    rgb = im.convert("RGB")
+                    arr = np.asarray(rgb.convert("L"), dtype=np.float32)
+                    # Simple gradient-energy sharpness inside the video stage (rows 20%..75%)
+                    h = arr.shape[0]
+                    roi = arr[int(h * 0.22) : int(h * 0.72), :]
+                    gx = np.diff(roi, axis=1)
+                    gy = np.diff(roi, axis=0)
+                    sharp = float(np.mean(gx ** 2) + np.mean(gy ** 2))
+                    if sharp > best_sharp:
+                        best_sharp = sharp
+                        best_img = rgb.copy()
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+    if best_img is not None:
+        best_img.save(out_path, format="PNG")
+    return out_path
+
+
+def pick_sharp_beat_timestamps(
+    video_path: str | Path,
+    beat_ranges: list[tuple[float, float]],
+    fractions: tuple[float, ...] = (0.20, 0.38, 0.54, 0.72),
+) -> list[float]:
+    """Select the sharpest (highest gradient-energy) timestamp within each beat window for honest QA sheets."""
+    import numpy as np
+
+    probe = probe_media(video_path)
+    dur = max(0.4, probe.duration_sec)
+    tmp_dir = Path(video_path).parent / "_sharp_pick_tmp"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    picked: list[float] = []
+    try:
+        for idx, (s, e) in enumerate(beat_ranges):
+            span = max(0.2, e - s)
+            best_ts = round(min(dur - 0.12, max(0.15, (s + e) / 2.0)), 2)
+            best_sharp = -1.0
+            for fi, frac in enumerate(fractions):
+                ts = round(min(dur - 0.12, max(0.15, s + span * frac)), 2)
+                tmp_png = tmp_dir / f"b{idx:02d}_{fi}.png"
+                run_ffmpeg(
+                    [
+                        "-y",
+                        "-ss",
+                        f"{ts:.3f}",
+                        "-i",
+                        str(video_path),
+                        "-frames:v",
+                        "1",
+                        "-vf",
+                        "scale=240:-2",
+                        str(tmp_png),
+                    ]
+                )
+                if tmp_png.exists():
+                    with Image.open(tmp_png) as im:
+                        arr = np.asarray(im.convert("L"), dtype=np.float32)
+                    h = arr.shape[0]
+                    roi = arr[int(h * 0.22) : int(h * 0.68), :]
+                    gx = np.diff(roi, axis=1)
+                    gy = np.diff(roi, axis=0)
+                    sharp = float(np.mean(gx ** 2) + np.mean(gy ** 2))
+                    if sharp > best_sharp:
+                        best_sharp = sharp
+                        best_ts = ts
+            picked.append(best_ts)
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+    return picked
 
 
 def measure_live_motion_metrics(

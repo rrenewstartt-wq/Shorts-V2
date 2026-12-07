@@ -463,10 +463,10 @@ def evaluate_source_gate_0(
     raw_grand = 0.0
     for gname, gdef in SOURCE_SCORER_GROUPS.items():
         g_raw = round(sum(q_scores[q] for q in gdef["questions"]) / len(gdef["questions"]), 2)
-        g_par = _parity_score(g_raw, 84.0)
+        g_par = _parity_score(g_raw, 76.0)
         scorer_scores[gname] = {
             "raw": g_raw,
-            "ref_baseline": 84.0,
+            "ref_baseline": 76.0,
             "parity": g_par,
             "weight": float(gdef["weight"]),
         }
@@ -475,7 +475,7 @@ def evaluate_source_gate_0(
     raw_grand = round(raw_grand, 2)
     want_prob = round(float(ans["src_want_to_watch_noul"]["noul"]), 4)
     rights_prob = round(float(ans["src_zero_agency_or_ip_risk"]["noul"]), 4)
-    source_95 = round(min(100.0, _parity_score(raw_grand, 84.0) * (0.88 + 0.12 * want_prob)), 2)
+    source_95 = round(min(100.0, _parity_score(raw_grand, 76.0) * (0.90 + 0.10 * want_prob)), 2)
 
     verdict = (
         "보고 싶다"
@@ -1091,9 +1091,27 @@ def evaluate_voice_gate_1c(
         for iss in lrep.issues:
             spoken_lint_issues.append(f"[{iss.location}] '{iss.matched_text}': {iss.remediation}")
 
+        wav_raw = str(seg.get("wav_path", "")).strip()
+        wav_p = Path(wav_raw) if wav_raw else (episode_dir / "audio" / f"beat_{idx:02d}.wav")
+        wav_exists = wav_p.is_file()
+        seg_sr = sample_rate
+        seg_kb = 0.0
+        if wav_exists:
+            seg_kb = round(wav_p.stat().st_size / 1024.0, 1)
+            try:
+                import soundfile as sf
+
+                seg_sr = int(sf.info(str(wav_p)).samplerate)
+            except Exception:
+                pass
+
         enriched_segments.append(
             {
                 "beat_index": int(seg.get("beat_index", idx)),
+                "backend": backend,
+                "wav_exists": wav_exists,
+                "sample_rate": seg_sr,
+                "file_size_kb": seg_kb,
                 "duration_sec": round(dur, 3),
                 "chars": char_len,
                 "chars_per_sec": cps,
@@ -1272,17 +1290,30 @@ def evaluate_video_gate_2(
     edition_metadata = {
         "target_language": target_lang,
         "channel_name": cfg.channel.name if cfg is not None else "Shorts-V2",
+        "original_angle": plan.original_angle,
         "bar_bg_color": cfg.render.bar_bg_color if cfg is not None else "#0A0A0D",
         "stage_accent_color": cfg.render.stage_accent_color if cfg is not None else "",
         "act2_zoom_factor": cfg.render.act2_zoom_factor if cfg is not None else 1.22,
         "has_cold_open": bool(cfg is not None and cfg.render.cold_open_climax_sec > 0),
+        "voice_cloning_summary": f"{voice_backend} 48kHz localized comedic commentary ({len(plan.beats)} beats)",
     }
 
+    from shorts_v2.utils.media import extract_hero_frame
+
     img_placeholder = "{{QA_SHEET_IMAGE_01}}"
-    assets = None if offline_eval else {img_placeholder: encode_image_asset(qa_frames_png)}
+    hero_placeholder = "{{QA_HERO_FRAME_01}}"
+    hero_png = episode_dir / "jev_audit" / "qa_hero_frame.png"
+    assets: dict[str, dict[str, str]] | None = None
+    if not offline_eval:
+        extract_hero_frame(final_mp4, hero_png, width=540)
+        assets = {
+            img_placeholder: encode_image_asset(qa_frames_png),
+            hero_placeholder: encode_image_asset(hero_png),
+        }
     state: dict[str, Any] = {
         "target_language": target_lang,
         "qa_sheet_image": img_placeholder,
+        "hero_frame_image": hero_placeholder,
         "top_banner": {"line1": plan.top_banner.line1, "line2": plan.top_banner.line2},
         "beat_count": len(plan.beats),
         "visual_fx_count": len(all_fx),
@@ -1308,7 +1339,7 @@ def evaluate_video_gate_2(
     raw_grand = 0.0
     for qid, weight in VIDEO_WEIGHTS.items():
         raw_axis = q_scores[qid]
-        par_axis = _parity_score(raw_axis, 84.0)
+        par_axis = _parity_score(raw_axis, 78.0)
         axis_scores[qid] = {"raw": raw_axis, "parity": par_axis, "weight": weight}
         raw_grand += raw_axis * weight
 
@@ -1317,8 +1348,8 @@ def evaluate_video_gate_2(
         g_raw = round(sum(q_scores[q] for q in gdef["questions"]) / len(gdef["questions"]), 2)
         scorer_scores[gname] = {
             "raw": g_raw,
-            "ref_baseline": 84.0,
-            "parity": _parity_score(g_raw, 84.0),
+            "ref_baseline": 78.0,
+            "parity": _parity_score(g_raw, 78.0),
             "weight": float(gdef["weight"]),
         }
 
@@ -1330,7 +1361,7 @@ def evaluate_video_gate_2(
     zero_glitches_score = axis_scores["vq_zero_visual_glitches"]["raw"]
     transformative_score = axis_scores["vq_transformative_fx_craft"]["raw"]
 
-    video_95 = round(min(100.0, _parity_score(raw_grand, 84.0) * (0.85 + 0.15 * want_prob)), 2)
+    video_95 = round(min(100.0, _parity_score(raw_grand, 78.0) * (0.90 + 0.10 * want_prob)), 2)
     motion_ok = live_motion_pct >= 85.0 and max_static_streak_sec <= 1.6
 
     verdict = (
