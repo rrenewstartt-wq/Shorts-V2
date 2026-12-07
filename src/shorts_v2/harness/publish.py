@@ -55,8 +55,11 @@ def publish_episode_to_gdrive(
         Path(rm.qa_frames_png),
         Path(rm.upload_pack_md),
         Path(rm.srt_path),
+        ep_dir / "youtube_seo.txt",
         ep_dir / "ypp_report.md",
         ep_dir / "harness" / "council_audit.md",
+        ep_dir / "jev_audit" / "full_5stage_verdict.md",
+        ep_dir / "jev_audit" / "jp_native_qa_latest.md",
     ]
     files_to_upload = [p for p in candidates if p.exists()]
     if not files_to_upload:

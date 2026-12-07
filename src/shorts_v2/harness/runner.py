@@ -241,6 +241,26 @@ class StudioHarness:
             offline_eval=offline_eval,
         )
 
+    def run_japanese_native_qa(
+        self,
+        episode_dir: Path,
+        offline_eval: bool = False,
+        verify_audio_asr: bool = True,
+        asr_model: str = "openai/whisper-small",
+    ):
+        from shorts_v2.harness.japanese_qa import evaluate_japanese_native_qa
+
+        ep_dir = episode_dir.resolve()
+        plan = self._load_plan(ep_dir)
+        return evaluate_japanese_native_qa(
+            plan=plan,
+            episode_dir=ep_dir,
+            cfg=self.cfg,
+            offline_eval=offline_eval,
+            verify_audio_asr=verify_audio_asr,
+            asr_model=asr_model,
+        )
+
     def run_all_jev_gates(
         self,
         episode_dir: Path,
@@ -248,6 +268,8 @@ class StudioHarness:
         apply_hook_winner: bool = False,
     ) -> Full5StageVerdictReport:
         """Run all 5 Jev stages (0 -> 1A -> 1B -> 1C -> 2) whose artifacts exist and compile the 23-scorer verdict."""
+        from shorts_v2.harness.korean_lint import detect_plan_language
+
         ep_dir = episode_dir.resolve()
         if (ep_dir / "keyframes").exists() or (ep_dir / "source.mp4").exists() or (ep_dir / "qa_frames.png").exists():
             self.run_source_gate(ep_dir, offline_eval=offline_eval)
@@ -262,6 +284,10 @@ class StudioHarness:
             self.run_voice_gate(ep_dir, offline_eval=offline_eval)
         if (ep_dir / "render_manifest.json").exists() and (ep_dir / "episode.json").exists():
             self.run_video_gate(ep_dir, offline_eval=offline_eval)
+        if (ep_dir / "episode.json").exists():
+            plan = self._load_plan(ep_dir)
+            if detect_plan_language(plan, default_language=self.cfg.planning.default_language) == "ja":
+                self.run_japanese_native_qa(ep_dir, offline_eval=offline_eval)
         return build_full_5stage_verdict(ep_dir)
 
     def record_independent_watch_qa(

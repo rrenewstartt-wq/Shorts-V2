@@ -205,15 +205,37 @@ def lint_korean_script(plan: EpisodePlan) -> KoreanLocalizationLintReport:
 # ---------------------------------------------------------------------------
 
 _JAPANESE_KANA_RE = re.compile(r"[\u3040-\u309F\u30A0-\u30FF]")
+_HANGUL_LEAK_RE = re.compile(r"[\uAC00-\uD7A3\u3131-\u3163\u1100-\u11FF]+")
+_BROKEN_GLYPH_RE = re.compile(r"[\uFFFD\u25A1\u25A0]")
 
 JAPANESE_CLICHE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (
-        re.compile(r"(こんにちは|こんばんは|チャンネル登録|高評価お願い|本日の動画|この動画は)"),
-        "日本のショート動画では挨拶・登録お願い・説明口調を省き、0.5秒でオチやツッコミから入ってください。",
+        re.compile(r"(こんにちは|こんばんは|チャンネル登録|高評価お願い|本日の動画|この動画は|本日は.*ご紹介)"),
+        "일본 쇼츠에서는 인사·구독 유도·설명투 도입을 제거하고 0.5초 만에 상황 반전과 츳코미로 바로 들어가세요.",
     ),
 ]
 
-_JA_TTS_ARTIFACT_RE = re.compile(r"(https?://\S+|\[[^\]]+\]|w{2,}|ㅋ{2,}|ㅎ{2,}|;{2,})")
+JAPANESE_CALQUE_AND_TRANSLATIONESE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (
+        re.compile(r"(強制年次|年次角|退社角|魂が家出|国を失った目|横の水|縦の水)"),
+        "한국어·영어 표현의 부자연스러운 직역입니다. 일본 네이티브 표현(`強制有給`, `退職確定`, `魂が抜けた`, `絶望の目` 등)으로 고쳐 쓰세요.",
+    ),
+    (
+        re.compile(r"(一人の男が|ある男性が|ある女性が|あなたは知っていますか|することができます|することになります)"),
+        "딱딱한 번역투/교과서체 일본어입니다. 자연스러운 일본 구어체·예능 츳코미 말투로 바꾸세요.",
+    ),
+]
+
+# Spoken TTS artifacts inside Japanese narration_text (catches BOTH single 'w'/'ｗ' and multi 'www')
+_JA_TTS_ARTIFACT_RE = re.compile(
+    r"(https?://\S+|\[[^\]]+\]|【[^】]+】|#[A-Za-z0-9_\u3040-\u30FF\u4E00-\u9FFF]+|"
+    r"(?<![A-Za-z0-9])[wｗ]+(?![A-Za-z0-9])|笑笑|ㅋ{2,}|ㅎ{2,}|;{2,}|\^{2,}|→|※)"
+)
+
+# Irregular Japanese digit + counter traps where TTS engines often misread kun'yomi vs on'yomi (e.g. 5皿 -> ごくさら)
+_JA_TTS_COUNTER_TRAP_RE = re.compile(r"[0-9０-９]+(皿|人|日|つ|往復|本足|匹|羽|軒)")
+
+_JA_BAD_LINE_START_RE = re.compile(r"^[。、！？!?,.)）\]】]|^(は|が|を|に|で|と|の|も|へ)$")
 
 
 def detect_text_language(text: str, default_language: str = "ko") -> str:
@@ -244,13 +266,41 @@ def lint_japanese_text(
     text: str,
     location: str = "text",
     check_tts_artifacts: bool = False,
+    check_line_breaks: bool = False,
+    max_line_chars: int = 20,
 ) -> KoreanLocalizationLintReport:
-    """Lint Japanese Shorts copy for cliché openings, untranslated multi-word English, and TTS artifacts."""
+    """Strict Japanese QA linter: Hangul leaks, broken glyphs, KR/EN translationese, clichés, TTS hazards, line wraps."""
     issues: list[KoreanLintIssue] = []
     s = (text or "").strip()
     if not s:
         return KoreanLocalizationLintReport(passed=True)
 
+    # 1) Korean Hangul leak check (critical for non-Japanese-speaking producers!)
+    for m in _HANGUL_LEAK_RE.finditer(s):
+        issues.append(
+            KoreanLintIssue(
+                location=location,
+                category="hangul_leak",
+                matched_text=m.group(0),
+                remediation=(
+                    f"일본어판 텍스트에 한글('{m.group(0)}')이 혼입되었습니다. "
+                    "100% 자연스러운 일본어로 전면 교체하세요."
+                ),
+            )
+        )
+
+    # 2) Mojibake / broken tofu glyph check
+    for m in _BROKEN_GLYPH_RE.finditer(s):
+        issues.append(
+            KoreanLintIssue(
+                location=location,
+                category="broken_glyph",
+                matched_text=m.group(0),
+                remediation="깨진 문자/두부 기호(□/)가 포함되어 있습니다. 정상 일본어 문자로 수정하세요.",
+            )
+        )
+
+    # 3) Japanese cliché openings
     for pat, advice in JAPANESE_CLICHE_PATTERNS:
         for m in pat.finditer(s):
             issues.append(
@@ -262,22 +312,37 @@ def lint_japanese_text(
                 )
             )
 
-    for m in _UNTRANSLATED_ENGLISH_RE.finditer(s):
-        phrase = m.group(1).strip()
-        words = [w.lower().strip(".,!?") for w in phrase.split()]
-        if any(len(w) >= 3 and w not in _ALLOWED_SHORT_ENGLISH for w in words):
+    # 4) Korean-to-Japanese literal calques & stiff translationese
+    for pat, advice in JAPANESE_CALQUE_AND_TRANSLATIONESE_PATTERNS:
+        for m in pat.finditer(s):
             issues.append(
                 KoreanLintIssue(
                     location=location,
-                    category="untranslated_english",
-                    matched_text=phrase,
-                    remediation=(
-                        f"日本語テキスト内に未翻訳の英語フレーズ('{phrase}')が残っています。"
-                        "自然な日本語のツッコミ表現にローカライズしてください。"
-                    ),
+                    category="translationese",
+                    matched_text=m.group(0).strip(),
+                    remediation=advice,
                 )
             )
 
+    # 5) Untranslated multi-word English phrases (exempting standard credit lines like 'Source: Imgur')
+    if not location.startswith("credit") and not location.startswith("youtube.description"):
+        for m in _UNTRANSLATED_ENGLISH_RE.finditer(s):
+            phrase = m.group(1).strip()
+            words = [w.lower().strip(".,!?") for w in phrase.split()]
+            if any(len(w) >= 3 and w not in _ALLOWED_SHORT_ENGLISH for w in words):
+                issues.append(
+                    KoreanLintIssue(
+                        location=location,
+                        category="untranslated_english",
+                        matched_text=phrase,
+                        remediation=(
+                            f"일본어 텍스트 안에 미번역 영문 구절('{phrase}')이 남아 있습니다. "
+                            "자연스러운 일본어 츳코미 표현으로 완전히 로컬라이징하세요."
+                        ),
+                    )
+                )
+
+    # 6) Spoken TTS pronunciation & symbol hazards
     if check_tts_artifacts:
         for m in _JA_TTS_ARTIFACT_RE.finditer(s):
             issues.append(
@@ -286,13 +351,58 @@ def lint_japanese_text(
                     category="tts_artifact",
                     matched_text=m.group(0).strip(),
                     remediation=(
-                        "TTS音声台本(`narration_text`)に読めない記号(`www`, URL, `[ト書き]`)が含まれています。"
-                        "字幕のみに残し、音声台本は自然に発音できる日本語で書いてください。"
+                        f"일본어 음성 대본(`narration_text`)에 TTS가 어색하게 읽는 기호('{m.group(0).strip()}')가 있습니다. "
+                        "화면 자막에만 남기고 음성 대본은 자연스럽게 발음 가능한 일본어 문장으로 작성하세요."
+                    ),
+                )
+            )
+        for m in _JA_TTS_COUNTER_TRAP_RE.finditer(s):
+            issues.append(
+                KoreanLintIssue(
+                    location=location,
+                    category="tts_counter_trap",
+                    matched_text=m.group(0),
+                    remediation=(
+                        f"일본어 TTS 오독 위험 숫자+조수사('{m.group(0)}')가 감지되었습니다. "
+                        "한자/히라가나 표기(예: `五つ`, `ひとり`, `二往復`, `四本足`)로 바꿔 정확한 일본어 발음을 보장하세요."
                     ),
                 )
             )
 
-    calque_count = sum(1 for it in issues if it.category in ("english_calque", "untranslated_english"))
+    # 7) On-screen mobile Japanese line-wrap hygiene
+    if check_line_breaks:
+        lines = [ln.strip() for ln in s.splitlines() if ln.strip()]
+        for idx, ln in enumerate(lines, start=1):
+            if idx >= 2 and _JA_BAD_LINE_START_RE.search(ln):
+                issues.append(
+                    KoreanLintIssue(
+                        location=f"{location}.line{idx}",
+                        category="awkward_line_wrap",
+                        matched_text=ln,
+                        remediation=(
+                            f"화면 자막 {idx}번째 줄이 문장부호 또는 단독 조사('{ln[:2]}')로 시작해 어색합니다. "
+                            "의미 단위(문절) 기준으로 줄바꿈을 재조정하세요."
+                        ),
+                    )
+                )
+            if len(ln) > max_line_chars:
+                issues.append(
+                    KoreanLintIssue(
+                        location=f"{location}.line{idx}",
+                        category="line_too_long",
+                        matched_text=ln,
+                        remediation=(
+                            f"화면 텍스트 한 줄 길이({len(ln)}자)가 모바일 권장 상한({max_line_chars}자)을 초과했습니다. "
+                            "더 간결하게 줄이거나 2줄로 균형 있게 나누세요."
+                        ),
+                    )
+                )
+
+    calque_count = sum(
+        1
+        for it in issues
+        if it.category in ("english_calque", "translationese", "untranslated_english", "hangul_leak")
+    )
     return KoreanLocalizationLintReport(
         passed=(len(issues) == 0),
         calque_count=calque_count,
@@ -323,7 +433,12 @@ def lint_script_localization(
 
     all_issues: list[KoreanLintIssue] = []
     all_issues.extend(
-        lint_japanese_text(f"{plan.top_banner.line1} {plan.top_banner.line2}", location="top_banner").issues
+        lint_japanese_text(
+            f"{plan.top_banner.line1}\n{plan.top_banner.line2}",
+            location="top_banner",
+            check_line_breaks=True,
+            max_line_chars=17,
+        ).issues
     )
     for beat in plan.beats:
         all_issues.extend(
@@ -334,22 +449,41 @@ def lint_script_localization(
             ).issues
         )
         all_issues.extend(
-            lint_japanese_text(beat.subtitle_text, location=f"beat_{beat.index:02d}.subtitle").issues
+            lint_japanese_text(
+                beat.subtitle_text,
+                location=f"beat_{beat.index:02d}.subtitle",
+                check_line_breaks=True,
+                max_line_chars=20,
+            ).issues
         )
         for fx_idx, fx in enumerate(beat.effects, start=1):
             if fx.label.strip():
                 all_issues.extend(
-                    lint_japanese_text(fx.label, location=f"beat_{beat.index:02d}.fx_{fx_idx}").issues
+                    lint_japanese_text(
+                        fx.label,
+                        location=f"beat_{beat.index:02d}.fx_{fx_idx}",
+                        check_line_breaks=True,
+                        max_line_chars=16,
+                    ).issues
                 )
+    if plan.credit.display_text.strip():
+        all_issues.extend(lint_japanese_text(plan.credit.display_text, location="credit.display_text").issues)
     if plan.youtube.title.strip():
         all_issues.extend(lint_japanese_text(plan.youtube.title, location="youtube.title").issues)
+    if plan.youtube.description.strip():
+        all_issues.extend(lint_japanese_text(plan.youtube.description, location="youtube.description").issues)
     if plan.youtube.pinned_comment.strip():
         all_issues.extend(lint_japanese_text(plan.youtube.pinned_comment, location="youtube.pinned_comment").issues)
 
-    calque_count = sum(1 for it in all_issues if it.category in ("english_calque", "untranslated_english"))
+    calque_count = sum(
+        1
+        for it in all_issues
+        if it.category in ("english_calque", "translationese", "untranslated_english", "hangul_leak")
+    )
     return KoreanLocalizationLintReport(
         passed=(len(all_issues) == 0),
         calque_count=calque_count,
         issues=all_issues,
     )
+
 

@@ -717,3 +717,149 @@ VIDEO_PARITY_QUESTIONS: dict[str, dict[str, Any]] = {
         },
     },
 }
+
+
+# ===========================================================================
+# Dedicated Japanese Native Proofreader Gate (`jp-qa`, 3 Isolated Surfaces)
+# Follows TypeSafe craft: separate clean state per surface (zero cross-contamination),
+# per-line parallel questions for pinpoint error detection, and truth-table ship
+# decisions computed in code rather than a vague overarching approval question.
+# ===========================================================================
+
+JP_QA_THRESHOLDS = {
+    "min_parity_score": 95.0,
+    "min_scorer_parity": 90.0,
+    "min_line_score": 52.0,
+    "max_line_bad_prob": 0.65,
+    "min_tts_orthography_clean_prob": 0.75,
+    "min_screen_zero_defect_prob": 0.78,
+    "min_screen_japanese_accuracy": 50.0,
+    "min_asr_similarity": 0.55,
+}
+
+JP_QA_SCORER_GROUPS: dict[str, dict[str, Any]] = {
+    "jp_script_audit_scorer": {
+        "weight": 0.40,
+        "ref_baseline": 72.0,
+    },
+    "jp_narration_audit_scorer": {
+        "weight": 0.30,
+        "ref_baseline": 82.0,
+    },
+    "jp_screen_audit_scorer": {
+        "weight": 0.30,
+        "ref_baseline": 68.0,
+    },
+}
+
+
+def build_jp_script_line_questions(lines: dict[str, str]) -> dict[str, dict[str, Any]]:
+    """Build parallel atomic per-line Japanese naturalness/grammar questions + overall tone check."""
+    qs: dict[str, dict[str, Any]] = {}
+    for key, text in lines.items():
+        qs[f"jpq_line_{key}"] = {
+            "type": "score",
+            "instructions": (
+                f'Judge ONLY the Japanese linguistic quality of `{key}` in `lines` '
+                f'(for a casual Japanese comedy YouTube Short): "{text}". '
+                "Check grammar (particles てにをは, verb conjugations, kanji), natural native Japanese phrasing, "
+                "and absence of awkward Korean/English literal translationese or foreign leaks."
+            ),
+            "criteria": [
+                "Broken Japanese grammar, Korean/Hangul leak, or glaring literal translationese",
+                "Understandable, but noticeably weird, unidiomatic, or awkward Japanese a native editor would rewrite",
+                "Natural everyday Japanese appropriate for casual YouTube Shorts commentary",
+                "Completely natural, idiomatic native Japanese Shorts phrasing with zero awkwardness",
+            ],
+        }
+    qs["jpq_slang_and_tone_fit"] = {
+        "type": "score",
+        "instructions": (
+            "Looking across all Japanese copy in `lines`, rate how accurately and naturally "
+            "Japanese variety-show comedy tone, tsukkomi reactions, and internet slang are used."
+        ),
+        "criteria": [
+            "Slang or comedic expressions are misused, cringy, or mismatched to the situation",
+            "Grammatically safe, but plain and lacking natural Japanese variety comedy tone",
+            "Natural, relatable Japanese tsukkomi tone and accurate slang usage",
+            "Effortless native Japanese Shorts creator voice with accurate slang, vivid analogies, and zero cringe",
+        ],
+    }
+    return qs
+
+
+JP_NARRATION_QA_QUESTIONS: dict[str, dict[str, Any]] = {
+    "jpq_spoken_naturalness": {
+        "type": "score",
+        "instructions": (
+            "Read every `spoken_line` in `narration_lines` aloud in Japanese. "
+            "How natural, conversational, and effortless does the spoken cadence sound for a comedic Japanese Shorts narrator?"
+        ),
+        "criteria": [
+            "Sounds like stiff written prose, textbook Japanese, or awkward machine translation when spoken aloud",
+            "Speakable, though one or more lines sound clunky or unnatural aloud",
+            "Natural conversational spoken Japanese well suited to brisk Shorts narration",
+            "Effortless, punchy spoken Japanese cadence that sounds like a charismatic native Japanese narrator",
+        ],
+    },
+    "jpq_has_tts_symbol_leak": {
+        "type": "noul",
+        "instructions": (
+            "Does any `spoken_line` in `narration_lines` contain unspeakable raw symbols such as "
+            "`w`, `www`, URLs, hashtags `#`, or stage brackets `[...]`?"
+        ),
+        "criteria": {
+            "true": "At least one spoken_line contains raw chat glyphs (`w`, `www`), URLs, hashtags, or stage brackets.",
+            "false": "Every spoken_line consists purely of speakable Japanese words and standard punctuation.",
+        },
+    },
+}
+
+
+JP_SCREEN_QA_QUESTIONS: dict[str, dict[str, Any]] = {
+    "jpq_screen_has_hangul_or_tofu_or_clip": {
+        "type": "noul",
+        "instructions": (
+            "Inspect the rendered text pixels in `hero_frame_image` and `qa_sheet_image`. "
+            "Do you see ANY Korean Hangul characters, broken tofu boxes (□), garbled mojibake, or text cut off at the frame edge?"
+        ),
+        "criteria": {
+            "true": "At least one visible text area shows Korean Hangul characters, tofu boxes (□), garbled characters, or clipped text.",
+            "false": "Every visible text area on screen renders crisp, complete, unclipped Japanese characters with zero Hangul or tofu boxes.",
+        },
+    },
+    "jpq_screen_japanese_accuracy": {
+        "type": "score",
+        "instructions": (
+            "Inspect all visible rendered Japanese text in `hero_frame_image` and `qa_sheet_image` "
+            "(top 2-line banner, channel badge, lower subtitle pill, reaction badges, thought bubbles, bottom credit bar). "
+            "Rate how accurate, legible, and typo-free the rendered on-screen Japanese looks to a native Japanese viewer."
+        ),
+        "criteria": [
+            "Visible typos, broken Japanese, Korean Hangul leak, or tofu boxes on screen",
+            "Readable Japanese, but contains awkward phrasing, unnatural line breaks, or minor spelling defects",
+            "Clean, natural, accurate Japanese telops with good mobile readability",
+            "Spotless broadcast-grade native Japanese variety telops with natural phrase line breaks and zero errors",
+        ],
+    },
+    "jpq_screen_scene_alignment": {
+        "type": "score",
+        "instructions": (
+            "Inspect all 6 timestamped frames in `qa_sheet_image`. "
+            "How accurately do the on-screen Japanese subtitles, reaction badges, and thought bubbles match the visual comedy shown in each frame?"
+        ),
+        "criteria": [
+            "On-screen Japanese captions or badges contradict or fail to match the video frames",
+            "Loosely matches the scene, but overlays feel generic or poorly timed",
+            "Accurate frame-to-caption alignment with relatable Japanese comedy reactions",
+            "Spot-on Japanese variety-show visual comedy where every subtitle, badge, and thought bubble nails its frame",
+        ],
+    },
+}
+
+JP_QA_QUESTIONS: dict[str, dict[str, Any]] = {
+    **JP_NARRATION_QA_QUESTIONS,
+    **JP_SCREEN_QA_QUESTIONS,
+}
+
+

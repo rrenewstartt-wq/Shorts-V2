@@ -6,6 +6,7 @@ YPP Transformative Gate, VoxCPM2 Voice Cloning, and Independent Watch-and-Listen
 """
 
 from shorts_v2.harness.council import CouncilAuditor
+from shorts_v2.harness.japanese_qa import evaluate_japanese_native_qa
 from shorts_v2.harness.jev_gates import (
     evaluate_hook_gate_1a,
     evaluate_script_gate_1b,
@@ -20,6 +21,7 @@ __all__ = [
     "CouncilAuditor",
     "StudioHarness",
     "evaluate_hook_gate_1a",
+    "evaluate_japanese_native_qa",
     "evaluate_script_gate_1b",
     "evaluate_video_gate_2",
 ]

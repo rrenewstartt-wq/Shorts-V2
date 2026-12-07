@@ -451,6 +451,59 @@ class CouncilAuditor:
                 )
             )
 
+        # 4e) Dedicated 3-Surface Japanese Native Proofreader Gate (mandatory for Japanese episodes)
+        jp_native_qa_ok = True
+        detected_lang = self.cfg.planning.default_language
+        if ep_json_path.exists():
+            from shorts_v2.harness.korean_lint import detect_plan_language
+
+            detected_lang = detect_plan_language(
+                EpisodePlan.model_validate_json(ep_json_path.read_text(encoding="utf-8")),
+                default_language=self.cfg.planning.default_language,
+            )
+        if detected_lang == "ja":
+            from shorts_v2.harness.japanese_qa import JapaneseNativeQaReport
+
+            jp_qa_path = ep_dir / "jev_audit" / "jp_native_qa_latest.json"
+            if jp_qa_path.exists():
+                jp_rep = JapaneseNativeQaReport.model_validate_json(jp_qa_path.read_text(encoding="utf-8"))
+                mode_ok = (not strict_jev) or (jp_rep.evaluation_mode == "jev_live")
+                sha_ok = (
+                    (not live_mp4_sha256)
+                    or (not jp_rep.final_mp4_sha256)
+                    or (jp_rep.final_mp4_sha256 == live_mp4_sha256)
+                )
+                jp_native_qa_ok = (
+                    jp_rep.passed_95
+                    and jp_rep.jp_native_qa_95_score >= 95.0
+                    and len(jp_rep.deterministic_lint_issues) == 0
+                    and sha_ok
+                    and mode_ok
+                )
+                findings.append(
+                    CouncilAuditFinding(
+                        scope="gate:jp_native_qa",
+                        passed=jp_native_qa_ok,
+                        detail=(
+                            f"일본어 3중 원어민 검수(대본·내레이션·화면): {jp_rep.jp_native_qa_95_score}점 / "
+                            f"'{jp_rep.verdict}' (ASR={jp_rep.asr_verified}, 화면={jp_rep.screen_verified}, "
+                            f"SHA일치={sha_ok}, mode={jp_rep.evaluation_mode})"
+                        ),
+                    )
+                )
+            elif strict_jev:
+                jp_native_qa_ok = False
+                findings.append(
+                    CouncilAuditFinding(
+                        scope="gate:jp_native_qa",
+                        passed=False,
+                        detail=(
+                            "일본어 3중 원어민 검수 리포트(`jev_audit/jp_native_qa_latest.json`) 없음 "
+                            "(일본어판 strict_jev 필수 — `shorts-v2 --config config/jp.yaml harness jp-qa <ep>` 실행 필요)"
+                        ),
+                    )
+                )
+
         # 8) Evaluate & sign off all 5 cross-team councils
         gate_map: dict[str, bool] = {
             "risk_guard": div_pass.get("01_sourcing_radar", False)
@@ -461,7 +514,7 @@ class CouncilAuditor:
             "ypp_auditor": ypp_ok,
             "render_integrity": render_ok and voice_real_ok and voice_gate_ok,
             "gate_2_video": video_ok,
-            "independent_qa_integrity": qa_integrity_ok and korean_lint_ok,
+            "independent_qa_integrity": qa_integrity_ok and korean_lint_ok and jp_native_qa_ok,
         }
 
         councils_approved = 0

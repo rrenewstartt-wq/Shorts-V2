@@ -605,6 +605,41 @@ def _cmd_harness_jev_all(args: argparse.Namespace) -> int:
     return 0 if rep.all_passed_95 else 2
 
 
+def _cmd_harness_jp_qa(args: argparse.Namespace) -> int:
+    from shorts_v2.harness.runner import StudioHarness
+
+    cfg = load_config(args.config)
+    ep_dir = Path(args.episode_dir).resolve()
+    rep = StudioHarness(cfg).run_japanese_native_qa(
+        ep_dir,
+        offline_eval=args.offline_eval,
+        verify_audio_asr=(not args.no_asr),
+        asr_model=args.asr_model,
+    )
+    color = "green" if rep.passed_95 else "red"
+    table = Table(
+        title=(
+            f"Japanese 3-Surface Native QA (Round #{rep.round_number} · "
+            f"[{color}]{rep.jp_native_qa_95_score} · {rep.verdict}[/{color}])"
+        )
+    )
+    table.add_column("Surface / Question", style="cyan")
+    table.add_column("Raw", justify="right")
+    table.add_column("Parity", justify="right")
+    for sc, vals in rep.scorer_scores.items():
+        table.add_row(f"[bold]{sc}[/bold]", f"{vals['raw']}", f"{vals['parity']}")
+    for qid, sc_val in rep.question_scores.items():
+        table.add_row(f"  {qid}", f"{sc_val}", "-")
+    console.print(table)
+    console.print(
+        f"ASR={rep.asr_verified} ({rep.asr_model or 'off'}) | Screen={rep.screen_verified} | "
+        f"Lint issues={len(rep.deterministic_lint_issues)} | Mode={rep.evaluation_mode}"
+    )
+    console.print(f"Korean QA Report -> [cyan]{ep_dir / 'jev_audit' / 'jp_native_qa_latest.md'}[/cyan]")
+    for f in rep.failures:
+        console.print(f"[red]Fail:[/red] {escape(f)}")
+    return 0 if rep.passed_95 else 2
+
 
 def _cmd_harness_watch_qa(args: argparse.Namespace) -> int:
     from shorts_v2.harness.runner import StudioHarness
@@ -933,6 +968,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_hall.add_argument("--offline-eval", action="store_true", help="Run explicit dry-run heuristic evaluator")
     p_hall.add_argument("--apply-hook", action="store_true", help="Apply Gate 1A winning hook to episode.json")
     p_hall.set_defaults(func=_cmd_harness_jev_all)
+
+    p_hjp = h_sub.add_parser(
+        "jp-qa",
+        help="Dedicated 3-Surface Native Japanese Proofreader (Script + Whisper ASR Narration + Screen Pixels -> Korean Report)",
+    )
+    p_hjp.add_argument("episode_dir")
+    p_hjp.add_argument("--offline-eval", action="store_true", help="Run explicit dry-run heuristic evaluator")
+    p_hjp.add_argument("--no-asr", action="store_true", help="Skip Whisper Japanese audio ASR transcription")
+    p_hjp.add_argument("--asr-model", default="openai/whisper-small", help="HuggingFace Whisper model for Japanese ASR")
+    p_hjp.set_defaults(func=_cmd_harness_jp_qa)
 
     p_hqa = h_sub.add_parser("watch-qa", help="Record independent 08_independent_qa watch-and-listen signoff")
     p_hqa.add_argument("episode_dir")

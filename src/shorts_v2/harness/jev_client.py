@@ -198,14 +198,19 @@ JAPANESE_DRIP_MARKERS = (
 
 
 def _score_answer(val_0_to_1: float, criteria: list[Any]) -> dict[str, Any]:
+    import math
+
     top_level = max(1, len(criteria) - 1)
     clamped = max(0.0, min(1.0, val_0_to_1))
     pos = round(clamped * top_level, 3)
+    weights = [math.exp(-2.8 * (i - pos) ** 2) for i in range(top_level + 1)]
+    total_w = sum(weights) or 1.0
+    probs = {str(i): round(w / total_w, 4) for i, w in enumerate(weights)}
     return {
         "type": "score",
         "score": pos,
         "confidence": 0.78,
-        "probabilities": {str(i): 0.0 for i in range(top_level + 1)},
+        "probabilities": probs,
     }
 
 
@@ -375,6 +380,25 @@ class OfflineHeuristicEvaluator:
         max_static_streak_sec = float(st.get("max_static_streak_sec", 0.1))
         motion_ok = live_motion_pct >= 85.0 and max_static_streak_sec <= 1.6
 
+        # Dedicated Japanese Native Proofreader Gate (`jp-qa`, 3 isolated surfaces)
+        from shorts_v2.harness.korean_lint import lint_japanese_text
+
+        jp_lines_map = st.get("lines") if isinstance(st.get("lines"), dict) else {}
+        jp_narr_list = st.get("narration_lines") if isinstance(st.get("narration_lines"), list) else []
+        jp_narr_texts = [str(item.get("spoken_line", "")) for item in jp_narr_list if isinstance(item, dict)]
+        jp_narr_tts_issues = [
+            it
+            for txt in jp_narr_texts
+            for it in lint_japanese_text(txt, location="narr", check_tts_artifacts=True).issues
+        ]
+        jp_narr_has_symbol = any(it.category in ("tts_artifact", "tts_counter_trap") for it in jp_narr_tts_issues)
+        jp_narr_clean = len(jp_narr_tts_issues) == 0
+        jp_all_lines_clean = all(
+            lint_japanese_text(str(txt), location=k, check_tts_artifacts=k.endswith("_narr")).passed
+            for k, txt in jp_lines_map.items()
+        )
+        jp_screen_ok = img_ok and bool(st.get("deterministic_lint_passed", True))
+
         for qid, q in questions.items():
             qtype = q["type"]
             if qtype == "choice":
@@ -443,6 +467,10 @@ class OfflineHeuristicEvaluator:
                     answers[qid] = _noul_answer(
                         0.93 if (v_is_real and v_pacing_ok and v_no_drag and not v_has_artifacts) else 0.24
                     )
+                elif qid == "jpq_has_tts_symbol_leak":
+                    answers[qid] = _noul_answer(0.92 if jp_narr_has_symbol else 0.08)
+                elif qid == "jpq_screen_has_hangul_or_tofu_or_clip":
+                    answers[qid] = _noul_answer(0.08 if jp_screen_ok else 0.94)
                 elif qid == "vq_would_replay_or_comment_noul":
                     answers[qid] = _noul_answer(0.91 if (img_ok and motion_ok and fx_count >= 2) else 0.35)
                 elif "native_intuition" in qid:
@@ -477,6 +505,22 @@ class OfflineHeuristicEvaluator:
                         v = 0.93 if (v_pacing_ok and v_no_drag) else 0.34
                     else:
                         v = 0.91 if (v_is_real and v_pacing_ok) else 0.30
+                    answers[qid] = _score_answer(v, criteria)
+                elif qid.startswith("jpq_line_"):
+                    lkey = qid[len("jpq_line_") :]
+                    ltxt = str(jp_lines_map.get(lkey, ""))
+                    lrep = lint_japanese_text(ltxt, location=lkey, check_tts_artifacts=lkey.endswith("_narr"))
+                    v = 0.86 if lrep.passed else 0.18
+                    answers[qid] = _score_answer(v, criteria)
+                elif qid.startswith("jpq_"):
+                    if qid in ("jpq_screen_japanese_accuracy", "jpq_screen_scene_alignment"):
+                        v = 0.88 if jp_screen_ok else 0.20
+                    elif qid == "jpq_spoken_naturalness":
+                        v = 0.90 if jp_narr_clean else 0.22
+                    elif qid == "jpq_slang_and_tone_fit":
+                        v = 0.88 if jp_all_lines_clean else 0.24
+                    else:
+                        v = 0.88 if jp_all_lines_clean else 0.22
                     answers[qid] = _score_answer(v, criteria)
                 elif qid.startswith("vq_"):
                     if "banner" in qid:
