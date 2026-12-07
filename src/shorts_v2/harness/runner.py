@@ -9,13 +9,19 @@ from typing import Any
 from shorts_v2.config import AppConfig
 from shorts_v2.harness.council import CouncilAuditor, CouncilAuditReport
 from shorts_v2.harness.jev_gates import (
+    Full5StageVerdictReport,
     HookCandidate,
     HookGateReport,
     ScriptGateReport,
+    SourceGateReport,
     VideoGateReport,
+    VoiceGateReport,
+    build_full_5stage_verdict,
     evaluate_hook_gate_1a,
     evaluate_script_gate_1b,
+    evaluate_source_gate_0,
     evaluate_video_gate_2,
+    evaluate_voice_gate_1c,
 )
 from shorts_v2.harness.publish import publish_episode_to_gdrive
 from shorts_v2.harness.registry import DIVISION_BY_ID
@@ -96,6 +102,34 @@ class StudioHarness:
         save_state(ep_dir, state)
         return signoff
 
+    def run_source_gate(
+        self,
+        episode_dir: Path,
+        offline_eval: bool = False,
+        agent_id: str = "beat_forensics_agent",
+    ) -> SourceGateReport:
+        ep_dir = episode_dir.resolve()
+        plan = self._load_plan(ep_dir) if (ep_dir / "episode.json").exists() else None
+        report = evaluate_source_gate_0(
+            episode_dir=ep_dir,
+            cfg=self.cfg,
+            plan=plan,
+            offline_eval=offline_eval,
+        )
+        if report.passed_95:
+            self.signoff_division(
+                ep_dir,
+                division_id="02_beat_forensics",
+                agent_id=agent_id,
+                notes=f"Gate 0 PASS: {report.source_jev_95_score} ({report.watch_verdict_binary})",
+                metrics={
+                    "source_jev_95_score": report.source_jev_95_score,
+                    "raw_grand_score": report.raw_grand_score,
+                    "evaluation_mode": report.evaluation_mode,
+                },
+            )
+        return report
+
     def run_hook_gate(
         self,
         episode_dir: Path,
@@ -162,6 +196,34 @@ class StudioHarness:
             )
         return report
 
+    def run_voice_gate(
+        self,
+        episode_dir: Path,
+        offline_eval: bool = False,
+        agent_id: str = "voxcpm2_voice_agent",
+    ) -> VoiceGateReport:
+        ep_dir = episode_dir.resolve()
+        plan = self._load_plan(ep_dir)
+        report = evaluate_voice_gate_1c(
+            plan=plan,
+            episode_dir=ep_dir,
+            cfg=self.cfg,
+            offline_eval=offline_eval,
+        )
+        if report.passed_95:
+            self.signoff_division(
+                ep_dir,
+                division_id="06_voxcpm2_voice",
+                agent_id=agent_id,
+                notes=f"Gate 1C PASS: {report.voice_jev_95_score} ({report.watch_verdict_binary})",
+                metrics={
+                    "voice_jev_95_score": report.voice_jev_95_score,
+                    "backend": report.backend,
+                    "evaluation_mode": report.evaluation_mode,
+                },
+            )
+        return report
+
     def run_video_gate(
         self,
         episode_dir: Path,
@@ -175,8 +237,32 @@ class StudioHarness:
             episode_dir=ep_dir,
             qa_frames_png=Path(rm.qa_frames_png),
             final_mp4=Path(rm.output_mp4),
+            cfg=self.cfg,
             offline_eval=offline_eval,
         )
+
+    def run_all_jev_gates(
+        self,
+        episode_dir: Path,
+        offline_eval: bool = False,
+        apply_hook_winner: bool = False,
+    ) -> Full5StageVerdictReport:
+        """Run all 5 Jev stages (0 -> 1A -> 1B -> 1C -> 2) whose artifacts exist and compile the 23-scorer verdict."""
+        ep_dir = episode_dir.resolve()
+        if (ep_dir / "keyframes").exists() or (ep_dir / "source.mp4").exists() or (ep_dir / "qa_frames.png").exists():
+            self.run_source_gate(ep_dir, offline_eval=offline_eval)
+        if (ep_dir / "episode.json").exists():
+            self.run_hook_gate(
+                ep_dir,
+                offline_eval=offline_eval,
+                apply_winner_to_plan=apply_hook_winner,
+            )
+            self.run_script_gate(ep_dir, offline_eval=offline_eval)
+        if (ep_dir / "voice_manifest.json").exists() and (ep_dir / "episode.json").exists():
+            self.run_voice_gate(ep_dir, offline_eval=offline_eval)
+        if (ep_dir / "render_manifest.json").exists() and (ep_dir / "episode.json").exists():
+            self.run_video_gate(ep_dir, offline_eval=offline_eval)
+        return build_full_5stage_verdict(ep_dir)
 
     def record_independent_watch_qa(
         self,
@@ -201,10 +287,12 @@ class StudioHarness:
         korean_lint_ok = True
         ep_json = ep_dir / "episode.json"
         if ep_json.exists():
-            from shorts_v2.harness.korean_lint import lint_korean_script
+            from shorts_v2.harness.korean_lint import lint_script_localization
 
             plan = EpisodePlan.model_validate_json(ep_json.read_text(encoding="utf-8"))
-            korean_lint_ok = lint_korean_script(plan).passed
+            korean_lint_ok = lint_script_localization(
+                plan, language=self.cfg.planning.default_language
+            ).passed
 
         checklist = {
             "resolution_1080x1920": probe.width == 1080 and probe.height == 1920,

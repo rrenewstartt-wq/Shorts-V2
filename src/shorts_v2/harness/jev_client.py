@@ -113,6 +113,15 @@ CLICHE_OPENERS = (
     "여러분 안녕하세요",
 )
 
+JAPANESE_CLICHE_OPENERS = (
+    "こんにちは",
+    "こんばんは",
+    "チャンネル登録",
+    "高評価お願い",
+    "本日の動画",
+    "この動画は",
+)
+
 DRY_TRANSLATION_PATTERNS = (
     "한 남성이",
     "한 여성이",
@@ -143,6 +152,34 @@ KOREAN_DRIP_MARKERS = (
     "댓글",
 )
 
+JAPANESE_DRIP_MARKERS = (
+    "w",
+    "草",
+    "ツッコミ",
+    "ガチ",
+    "まさか",
+    "確定",
+    "絶望",
+    "界隈",
+    "爆笑",
+    "！？",
+    "（",
+    "「",
+    "有給",
+    "秒で",
+    "強制",
+    "洗車",
+    "オチ",
+    "コメント",
+    "風呂",
+    "ヤバ",
+    "最強",
+    "瞬間",
+    "悲劇",
+    "神回",
+    "トイレ",
+)
+
 
 def _score_answer(val_0_to_1: float, criteria: list[Any]) -> dict[str, Any]:
     top_level = max(1, len(criteria) - 1)
@@ -165,24 +202,39 @@ def _text_quality_features(
     banner_line1: str = "",
     banner_line2: str = "",
     expected_chars: float = 145.0,
+    language: str = "ko",
 ) -> dict[str, float]:
-    from shorts_v2.harness.korean_lint import lint_korean_text
+    from shorts_v2.harness.korean_lint import detect_text_language, lint_text_localization
 
     combined = f"{banner_line1} {banner_line2} {text}".strip()
+    lang = detect_text_language(combined, default_language=language)
     effective_chars = len(re.sub(r"\s+", "", text))
-    lint_rep = lint_korean_text(combined)
-    has_cliche = any(c in combined for c in CLICHE_OPENERS) or any(
-        it.category == "cliche" for it in lint_rep.issues
-    )
-    has_dry = any(d in combined for d in DRY_TRANSLATION_PATTERNS)
+    lint_rep = lint_text_localization(combined, language=lang)
+
+    if lang == "ja":
+        has_cliche = any(c in combined for c in JAPANESE_CLICHE_OPENERS) or any(
+            it.category == "cliche" for it in lint_rep.issues
+        )
+        has_dry = False
+        drip_hits = sum(1 for m in JAPANESE_DRIP_MARKERS if m in combined)
+    else:
+        has_cliche = any(c in combined for c in CLICHE_OPENERS) or any(
+            it.category == "cliche" for it in lint_rep.issues
+        )
+        has_dry = any(d in combined for d in DRY_TRANSLATION_PATTERNS)
+        drip_hits = sum(1 for m in KOREAN_DRIP_MARKERS if m in combined)
+
     has_calque = lint_rep.calque_count > 0
-    drip_hits = sum(1 for m in KOREAN_DRIP_MARKERS if m in combined)
-    has_question_or_exclaim = ("?" in combined) or ("!" in combined)
-    has_inner_thought = "(" in text and ")" in text
+    has_question_or_exclaim = any(ch in combined for ch in ("?", "!", "？", "！"))
+    has_inner_thought = (
+        ("(" in text and ")" in text)
+        or ("（" in text and "）" in text)
+        or ("「" in text and "」" in text)
+    )
 
     banner_ok = (
-        4 <= len(banner_line1.strip()) <= 15
-        and 4 <= len(banner_line2.strip()) <= 15
+        4 <= len(banner_line1.strip()) <= 16
+        and 4 <= len(banner_line2.strip()) <= 16
     ) if (banner_line1 or banner_line2) else False
 
     hook_strength = 0.42
@@ -204,10 +256,17 @@ def _text_quality_features(
     if has_dry or has_cliche or has_calque:
         comedy_strength -= 0.45
 
+    cultural_strength = 0.46 + min(0.42, drip_hits * 0.08)
+    if has_inner_thought:
+        cultural_strength += 0.08
+    if has_dry or has_cliche or has_calque:
+        cultural_strength -= 0.46
+
     richness = min(1.0, effective_chars / max(10.0, expected_chars))
     return {
         "hook": max(0.05, min(0.98, hook_strength)),
         "comedy": max(0.05, min(0.98, comedy_strength)),
+        "cultural": max(0.05, min(0.98, cultural_strength)),
         "richness": max(0.05, min(0.98, richness)),
         "clean_no_cliche": 0.12 if (has_cliche or has_dry or has_calque) else 0.93,
         "native_intuition": 0.14 if (has_calque or has_dry) else 0.94,
@@ -229,6 +288,7 @@ class OfflineHeuristicEvaluator:
     ) -> dict[str, Any]:
         answers: dict[str, Any] = {}
         st = state if isinstance(state, dict) else {"text": str(state)}
+        lang = str(st.get("target_language", "ko"))
 
         # Extract candidate text & metadata cleanly
         line1 = str(st.get("top_banner", {}).get("line1", "")) if isinstance(st.get("top_banner"), dict) else ""
@@ -252,7 +312,8 @@ class OfflineHeuristicEvaluator:
             f"{main_text} {beat_subtitles}".strip(),
             line1,
             line2,
-            expected_chars=32.0 if is_hook_eval else 145.0,
+            expected_chars=30.0 if is_hook_eval else 120.0,
+            language=lang,
         )
         if has_inner_role:
             feat["has_inner_thought"] = max(feat["has_inner_thought"], 0.94)
@@ -260,11 +321,43 @@ class OfflineHeuristicEvaluator:
         beat_count = int(st.get("beat_count", 0))
         has_freeze = bool(st.get("has_freeze_frame", False))
         has_credit = bool(st.get("has_credit", True))
+
+        # Gate 0 — Source keyframe sheet + metadata
+        src_meta = st.get("source_metadata") if isinstance(st.get("source_metadata"), dict) else {}
+        src_img_path = st.get("_local_keyframes_sheet_path")
+        src_sheet_ok = True
+        if src_img_path and Path(src_img_path).exists():
+            with Image.open(src_img_path) as im:
+                src_sheet_ok = im.width >= 320 and im.height >= 320
+        elif src_img_path:
+            src_sheet_ok = False
+        src_risk_ok = bool(src_meta.get("risk_approved", True)) and str(src_meta.get("risk_level", "low")) != "high"
+        src_dur = float(src_meta.get("duration_sec", 15.0))
+        src_dur_ok = 3.5 <= src_dur <= 65.0
+
+        # Gate 1C — Voice delivery metadata
+        vm = st.get("voice_manifest") if isinstance(st.get("voice_manifest"), dict) else {}
+        v_backend = str(vm.get("backend", "unknown"))
+        v_is_real = v_backend in ("voxcpm2_local", "voxcpm2_http", "pre_recorded")
+        v_segs = vm.get("segments") if isinstance(vm.get("segments"), list) else []
+        v_total = float(vm.get("total_narration_sec", 0.0))
+        v_max_beat = float(vm.get("max_beat_dur", 0.0))
+        v_min_cps = float(vm.get("min_chars_per_sec", 5.0))
+        v_has_artifacts = bool(vm.get("has_tts_artifacts", False))
+        v_pacing_ok = (len(v_segs) >= 3) and (12.0 <= v_total <= 52.0) and (v_max_beat <= 6.8)
+        v_no_drag = (v_max_beat <= 7.0) and (v_min_cps >= 2.0)
+
+        # Gate 2 — Multimodal video parity + motion telemetry
         qa_img_path = st.get("_local_qa_image_path")
         img_ok = True
         if qa_img_path and Path(qa_img_path).exists():
             with Image.open(qa_img_path) as im:
                 img_ok = im.width >= 900 and im.height >= 900
+        elif qa_img_path:
+            img_ok = False
+        live_motion_pct = float(st.get("live_motion_pct", 98.0))
+        max_static_streak_sec = float(st.get("max_static_streak_sec", 0.1))
+        motion_ok = live_motion_pct >= 85.0 and max_static_streak_sec <= 1.6
 
         for qid, q in questions.items():
             qtype = q["type"]
@@ -272,22 +365,42 @@ class OfflineHeuristicEvaluator:
                 # Deterministic comparison between first_candidate and second_candidate
                 c1 = st.get("first_candidate", {})
                 c2 = st.get("second_candidate", {})
+                t1 = str(c1.get("text", ""))
+                t2 = str(c2.get("text", ""))
                 f1 = _text_quality_features(
-                    str(c1.get("text", "")),
+                    t1,
                     str(c1.get("line1", "")),
                     str(c1.get("line2", "")),
+                    expected_chars=260.0,
+                    language=lang,
                 )
                 f2 = _text_quality_features(
-                    str(c2.get("text", "")),
+                    t2,
                     str(c2.get("line1", "")),
                     str(c2.get("line2", "")),
+                    expected_chars=260.0,
+                    language=lang,
                 )
-                s1 = 0.45 * f1["hook"] + 0.35 * f1["comedy"] + 0.20 * f1["clean_no_cliche"]
-                s2 = 0.45 * f2["hook"] + 0.35 * f2["comedy"] + 0.20 * f2["clean_no_cliche"]
-                # Slightly break ties in favor of richer transformative copy
-                s1 += 0.04 * f1["richness"]
-                s2 += 0.04 * f2["richness"]
-                diff = max(-0.46, min(0.46, (s1 - s2) * 2.2))
+                # Structured Shorts script with explicit subtitle/tsukkomi direction carries richer craft in H2H
+                dir1 = 0.08 if ("[자막/속마음:" in t1 or "[字幕・ツッコミ:" in t1) else 0.0
+                dir2 = 0.08 if ("[자막/속마음:" in t2 or "[字幕・ツッコミ:" in t2) else 0.0
+                s1 = (
+                    0.35 * f1["hook"]
+                    + 0.30 * f1["comedy"]
+                    + 0.15 * f1["cultural"]
+                    + 0.20 * f1["clean_no_cliche"]
+                    + 0.08 * f1["richness"]
+                    + dir1
+                )
+                s2 = (
+                    0.35 * f2["hook"]
+                    + 0.30 * f2["comedy"]
+                    + 0.15 * f2["cultural"]
+                    + 0.20 * f2["clean_no_cliche"]
+                    + 0.08 * f2["richness"]
+                    + dir2
+                )
+                diff = max(-0.46, min(0.46, (s1 - s2) * 2.5))
                 p1 = round(0.5 + diff, 4)
                 p2 = round(1.0 - p1, 4)
                 winner = "first_candidate" if p1 >= p2 else "second_candidate"
@@ -298,7 +411,23 @@ class OfflineHeuristicEvaluator:
                     "probabilities": {"first_candidate": p1, "second_candidate": p2},
                 }
             elif qtype == "noul":
-                if "native_intuition" in qid:
+                if qid == "src_zero_agency_or_ip_risk":
+                    answers[qid] = _noul_answer(0.95 if src_risk_ok else 0.14)
+                elif qid == "src_want_to_watch_noul":
+                    answers[qid] = _noul_answer(0.91 if (src_sheet_ok and src_risk_ok and src_dur_ok) else 0.28)
+                elif qid == "vc_real_voice_authenticity":
+                    answers[qid] = _noul_answer(0.96 if v_is_real else 0.12)
+                elif qid == "vc_zero_dead_air_drag":
+                    answers[qid] = _noul_answer(0.94 if v_no_drag else 0.22)
+                elif qid == "vc_clean_spoken_orthography":
+                    answers[qid] = _noul_answer(0.95 if not v_has_artifacts else 0.18)
+                elif qid == "vc_want_to_keep_listening_noul":
+                    answers[qid] = _noul_answer(
+                        0.93 if (v_is_real and v_pacing_ok and v_no_drag and not v_has_artifacts) else 0.24
+                    )
+                elif qid == "vq_would_replay_or_comment_noul":
+                    answers[qid] = _noul_answer(0.91 if (img_ok and motion_ok and fx_count >= 2) else 0.35)
+                elif "native_intuition" in qid:
                     answers[qid] = _noul_answer(feat["native_intuition"])
                 elif "cliche" in qid or "dry" in qid or "boring" in qid:
                     answers[qid] = _noul_answer(feat["clean_no_cliche"])
@@ -309,7 +438,7 @@ class OfflineHeuristicEvaluator:
                     answers[qid] = _noul_answer(val)
                 elif "want_to_watch" in qid:
                     if qa_img_path:
-                        base = 0.90 if (img_ok and fx_count >= 2 and has_freeze) else 0.42
+                        base = 0.91 if (img_ok and motion_ok and fx_count >= 2 and has_freeze) else 0.34
                     else:
                         base = 0.45 * feat["hook"] + 0.35 * feat["comedy"] + 0.20 * min(feat["clean_no_cliche"], feat["native_intuition"])
                     answers[qid] = _noul_answer(base)
@@ -317,18 +446,38 @@ class OfflineHeuristicEvaluator:
                     answers[qid] = _noul_answer(0.85 if has_credit else 0.35)
             elif qtype == "score":
                 criteria = q.get("criteria", ["low", "mid", "high"])
-                if qid.startswith("vq_"):
+                if qid.startswith("src_"):
+                    if qid == "src_blur_feasibility":
+                        v = 0.93 if (src_sheet_ok and src_risk_ok) else 0.35
+                    else:
+                        v = 0.92 if (src_sheet_ok and src_risk_ok and src_dur_ok) else 0.38
+                    answers[qid] = _score_answer(v, criteria)
+                elif qid.startswith("vc_"):
+                    if qid == "vc_comedic_persona_fit":
+                        v = 0.93 if (v_is_real and not v_has_artifacts) else 0.26
+                    elif qid == "vc_beat_duration_pacing":
+                        v = 0.93 if (v_pacing_ok and v_no_drag) else 0.34
+                    else:
+                        v = 0.91 if (v_is_real and v_pacing_ok) else 0.30
+                    answers[qid] = _score_answer(v, criteria)
+                elif qid.startswith("vq_"):
                     if "banner" in qid:
                         v = 0.93 if (img_ok and feat["hook"] > 0.65) else 0.48
                     elif "subtitle" in qid:
                         v = 0.92 if (img_ok and beat_count >= 4) else 0.50
                     elif "transformative" in qid:
-                        v = 0.95 if (fx_count >= 4 and has_freeze) else (0.70 if fx_count >= 2 else 0.25)
+                        v = 0.95 if (fx_count >= 4 and has_freeze) else (0.72 if fx_count >= 2 else 0.25)
+                    elif "ypp_distinct" in qid:
+                        v = 0.94 if (img_ok and fx_count >= 2 and has_credit) else 0.42
+                    elif "continuous_motion" in qid:
+                        v = 0.96 if (img_ok and motion_ok) else 0.24
                     elif "glitch" in qid:
                         v = 0.94 if img_ok else 0.30
                     else:
-                        v = 0.91 if (img_ok and fx_count >= 2 and has_freeze) else 0.45
+                        v = 0.92 if (img_ok and motion_ok and fx_count >= 2 and has_freeze) else 0.38
                     answers[qid] = _score_answer(v, criteria)
+                elif qid == "sc_cultural_trend_resonance":
+                    answers[qid] = _score_answer(feat["cultural"], criteria)
                 elif "hook" in qid or "banner" in qid:
                     answers[qid] = _score_answer(feat["hook"], criteria)
                 elif "inner_thought" in qid:
@@ -337,7 +486,7 @@ class OfflineHeuristicEvaluator:
                     v = 0.93 if (fx_count >= 2 and feat["richness"] >= 0.75 and feat["clean_no_cliche"] > 0.5) else 0.30
                     answers[qid] = _score_answer(v, criteria)
                 elif "comment" in qid:
-                    v = 0.90 if ("댓글" in main_text or "?" in main_text) else 0.55
+                    v = 0.90 if any(tok in main_text for tok in ("댓글", "コメント", "?", "？")) else 0.55
                     answers[qid] = _score_answer(v, criteria)
                 else:
                     v = 0.55 * feat["comedy"] + 0.30 * feat["richness"] + 0.15 * feat["clean_no_cliche"]
@@ -348,3 +497,4 @@ class OfflineHeuristicEvaluator:
             "answers": answers,
             "usage": {"input_tokens": 0, "output_tokens": 0},
         }
+

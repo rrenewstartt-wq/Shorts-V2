@@ -198,3 +198,158 @@ def lint_korean_script(plan: EpisodePlan) -> KoreanLocalizationLintReport:
         calque_count=calque_count,
         issues=all_issues,
     )
+
+
+# ---------------------------------------------------------------------------
+# Bilingual Localization Lint Support (ko + ja)
+# ---------------------------------------------------------------------------
+
+_JAPANESE_KANA_RE = re.compile(r"[\u3040-\u309F\u30A0-\u30FF]")
+
+JAPANESE_CLICHE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (
+        re.compile(r"(こんにちは|こんばんは|チャンネル登録|高評価お願い|本日の動画|この動画は)"),
+        "日本のショート動画では挨拶・登録お願い・説明口調を省き、0.5秒でオチやツッコミから入ってください。",
+    ),
+]
+
+_JA_TTS_ARTIFACT_RE = re.compile(r"(https?://\S+|\[[^\]]+\]|w{2,}|ㅋ{2,}|ㅎ{2,}|;{2,})")
+
+
+def detect_text_language(text: str, default_language: str = "ko") -> str:
+    """Detect whether a Short's copy is Japanese ('ja') or Korean ('ko')."""
+    if default_language == "ja":
+        return "ja"
+    if _JAPANESE_KANA_RE.search(text or ""):
+        return "ja"
+    return "ko"
+
+
+def detect_plan_language(plan: EpisodePlan, default_language: str = "ko") -> str:
+    """Detect whether an EpisodePlan is written in Japanese ('ja') or Korean ('ko')."""
+    if default_language == "ja":
+        return "ja"
+    sample = " ".join(
+        [
+            plan.top_banner.line1,
+            plan.top_banner.line2,
+            *(b.narration_text for b in plan.beats[:3]),
+            *(b.subtitle_text for b in plan.beats[:3]),
+        ]
+    )
+    return detect_text_language(sample, default_language=default_language)
+
+
+def lint_japanese_text(
+    text: str,
+    location: str = "text",
+    check_tts_artifacts: bool = False,
+) -> KoreanLocalizationLintReport:
+    """Lint Japanese Shorts copy for cliché openings, untranslated multi-word English, and TTS artifacts."""
+    issues: list[KoreanLintIssue] = []
+    s = (text or "").strip()
+    if not s:
+        return KoreanLocalizationLintReport(passed=True)
+
+    for pat, advice in JAPANESE_CLICHE_PATTERNS:
+        for m in pat.finditer(s):
+            issues.append(
+                KoreanLintIssue(
+                    location=location,
+                    category="cliche",
+                    matched_text=m.group(0).strip(),
+                    remediation=advice,
+                )
+            )
+
+    for m in _UNTRANSLATED_ENGLISH_RE.finditer(s):
+        phrase = m.group(1).strip()
+        words = [w.lower().strip(".,!?") for w in phrase.split()]
+        if any(len(w) >= 3 and w not in _ALLOWED_SHORT_ENGLISH for w in words):
+            issues.append(
+                KoreanLintIssue(
+                    location=location,
+                    category="untranslated_english",
+                    matched_text=phrase,
+                    remediation=(
+                        f"日本語テキスト内に未翻訳の英語フレーズ('{phrase}')が残っています。"
+                        "自然な日本語のツッコミ表現にローカライズしてください。"
+                    ),
+                )
+            )
+
+    if check_tts_artifacts:
+        for m in _JA_TTS_ARTIFACT_RE.finditer(s):
+            issues.append(
+                KoreanLintIssue(
+                    location=location,
+                    category="tts_artifact",
+                    matched_text=m.group(0).strip(),
+                    remediation=(
+                        "TTS音声台本(`narration_text`)に読めない記号(`www`, URL, `[ト書き]`)が含まれています。"
+                        "字幕のみに残し、音声台本は自然に発音できる日本語で書いてください。"
+                    ),
+                )
+            )
+
+    calque_count = sum(1 for it in issues if it.category in ("english_calque", "untranslated_english"))
+    return KoreanLocalizationLintReport(
+        passed=(len(issues) == 0),
+        calque_count=calque_count,
+        issues=issues,
+    )
+
+
+def lint_text_localization(
+    text: str,
+    location: str = "text",
+    check_tts_artifacts: bool = False,
+    language: str = "ko",
+) -> KoreanLocalizationLintReport:
+    lang = detect_text_language(text, default_language=language)
+    if lang == "ja":
+        return lint_japanese_text(text, location=location, check_tts_artifacts=check_tts_artifacts)
+    return lint_korean_text(text, location=location, check_tts_artifacts=check_tts_artifacts)
+
+
+def lint_script_localization(
+    plan: EpisodePlan,
+    language: str = "ko",
+) -> KoreanLocalizationLintReport:
+    """Language-aware localization lint across the full EpisodePlan (supports `ko` and `ja`)."""
+    lang = detect_plan_language(plan, default_language=language)
+    if lang != "ja":
+        return lint_korean_script(plan)
+
+    all_issues: list[KoreanLintIssue] = []
+    all_issues.extend(
+        lint_japanese_text(f"{plan.top_banner.line1} {plan.top_banner.line2}", location="top_banner").issues
+    )
+    for beat in plan.beats:
+        all_issues.extend(
+            lint_japanese_text(
+                beat.narration_text,
+                location=f"beat_{beat.index:02d}.narration",
+                check_tts_artifacts=True,
+            ).issues
+        )
+        all_issues.extend(
+            lint_japanese_text(beat.subtitle_text, location=f"beat_{beat.index:02d}.subtitle").issues
+        )
+        for fx_idx, fx in enumerate(beat.effects, start=1):
+            if fx.label.strip():
+                all_issues.extend(
+                    lint_japanese_text(fx.label, location=f"beat_{beat.index:02d}.fx_{fx_idx}").issues
+                )
+    if plan.youtube.title.strip():
+        all_issues.extend(lint_japanese_text(plan.youtube.title, location="youtube.title").issues)
+    if plan.youtube.pinned_comment.strip():
+        all_issues.extend(lint_japanese_text(plan.youtube.pinned_comment, location="youtube.pinned_comment").issues)
+
+    calque_count = sum(1 for it in all_issues if it.category in ("english_calque", "untranslated_english"))
+    return KoreanLocalizationLintReport(
+        passed=(len(all_issues) == 0),
+        calque_count=calque_count,
+        issues=all_issues,
+    )
+

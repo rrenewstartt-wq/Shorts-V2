@@ -475,3 +475,311 @@ def test_council_blocks_dry_run_voice_and_late_calque_edit(
     lint_f = next(f for f in calque_blocked.findings if f.scope == "gate:korean_localization_lint")
     assert lint_f.passed is False
 
+
+def test_5stage_23_scorer_full_verdict_and_iteration_ledger(
+    test_cfg: AppConfig,
+    vertical_sample_video: Path,
+) -> None:
+    """All 5 Jev stages (23 diverse scorers) must execute, write iteration_log.json, increment rounds, and emit holistic '보고 싶다' verdict."""
+    from shorts_v2.utils.media import run_ffmpeg
+
+    cand, ep_dir = ingest_local_video(
+        video_path=vertical_sample_video,
+        cfg=test_cfg,
+        title="Rookie outsmarts veteran crew with insane twist",
+        author="clip_creator",
+        subreddit="Unexpected",
+    )
+    plan = EpisodePlanner(test_cfg).create_plan(cand, ep_dir, mode="template")
+    harness = StudioHarness(test_cfg)
+    harness.init_episode(ep_dir, episode_id=cand.id)
+
+    # Real 48kHz VoxCPM2 voice manifest (brisk 4.2s beats)
+    segs = [
+        {
+            "beat_index": b.index,
+            "wav_path": str(ep_dir / f"beat_{b.index:02d}.wav"),
+            "duration_sec": 4.2,
+            "text": b.narration_text,
+            "style_prompt": "energetic humorous Korean narration",
+        }
+        for b in plan.beats
+    ]
+    (ep_dir / "voice_manifest.json").write_text(
+        json.dumps(
+            {
+                "backend": "voxcpm2_local",
+                "profile_name": "hifi",
+                "cloning_mode": "hifi_combined",
+                "sample_rate": 48000,
+                "total_narration_sec": round(4.2 * len(segs), 2),
+                "segments": segs,
+            },
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    final_mp4 = ep_dir / f"{cand.id}_short.mp4"
+    run_ffmpeg(
+        [
+            "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=360x640:rate=30:duration=14",
+            "-f", "lavfi", "-i", "sine=frequency=220:sample_rate=48000:duration=14",
+            "-vf", "scale=1080:1920:flags=fast_bilinear",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-shortest", str(final_mp4),
+        ]
+    )
+    qa_png = ep_dir / "qa_frames.png"
+    Image.new("RGB", (1128, 1320), (20, 24, 30)).save(qa_png, format="PNG")
+    rm = RenderArtifacts(
+        episode_id=cand.id,
+        output_mp4=str(final_mp4.resolve()),
+        srt_path=str((ep_dir / "subtitles.srt").resolve()),
+        upload_pack_md=str((ep_dir / "upload_pack.md").resolve()),
+        qa_frames_png=str(qa_png.resolve()),
+        duration_sec=14.0,
+        width=1080,
+        height=1920,
+        fps=30.0,
+        file_size_bytes=final_mp4.stat().st_size,
+    )
+    (ep_dir / "render_manifest.json").write_text(rm.model_dump_json(indent=2), encoding="utf-8")
+
+    verdict = harness.run_all_jev_gates(ep_dir, offline_eval=True)
+    assert verdict.stages_evaluated == 5
+    assert verdict.stages_passed_95 == 5
+    assert verdict.total_scorers_evaluated == 23
+    assert verdict.all_passed_95 is True
+    assert verdict.final_watch_verdict == "보고 싶다"
+    assert (ep_dir / "keyframes" / "keyframes_sheet.jpg").exists()
+    assert (ep_dir / "jev_audit" / "full_5stage_verdict.md").exists()
+
+    # Running Gate 1B a second time must increment round_number -> 2 in iteration_log.json
+    round2 = harness.run_script_gate(ep_dir, offline_eval=True)
+    assert round2.round_number == 2
+    assert len(round2.scorer_scores) == 6
+    assert "cultural_trend_resonance_scorer" in round2.scorer_scores
+
+    log_entries = json.loads((ep_dir / "jev_audit" / "iteration_log.json").read_text(encoding="utf-8"))
+    assert len(log_entries) == 6
+    assert sum(1 for e in log_entries if e["gate"] == "gate_1b_script") == 2
+
+
+def test_gate_1c_voice_rejects_dry_run_or_dragging_beat_and_passes_real_voxcpm2(
+    test_cfg: AppConfig,
+    vertical_sample_video: Path,
+) -> None:
+    """Gate 1C must reject dry_run audio, dragging >7.2s beats, or TTS slang and pass brisk 48kHz VoxCPM2."""
+    cand, ep_dir = ingest_local_video(vertical_sample_video, test_cfg, title="Voice pacing test")
+    plan = EpisodePlanner(test_cfg).create_plan(cand, ep_dir, mode="template")
+    harness = StudioHarness(test_cfg)
+    harness.init_episode(ep_dir, episode_id=cand.id)
+
+    # 1) dry_run + dragging beat + TTS slang -> REJECT & '보기 싫다'
+    (ep_dir / "voice_manifest.json").write_text(
+        json.dumps(
+            {
+                "backend": "dry_run",
+                "sample_rate": 48000,
+                "total_narration_sec": 26.0,
+                "segments": [
+                    {"beat_index": 1, "duration_sec": 8.4, "text": "너무 웃겨요 ㅋㅋ"},
+                    {"beat_index": 2, "duration_sec": 5.0, "text": "두 번째 대사입니다."},
+                    {"beat_index": 3, "duration_sec": 5.0, "text": "세 번째 대사입니다."},
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    bad = harness.run_voice_gate(ep_dir, offline_eval=True)
+    assert bad.passed_95 is False
+    assert bad.watch_verdict_binary == "보기 싫다"
+    assert len(bad.scorer_scores) == 4
+    assert any("실음성" in f for f in bad.failures)
+    assert any("너무 김" in f for f in bad.failures)
+
+    # 2) Clean brisk voxcpm2_local -> PASS 95+ & '보고 싶다'
+    (ep_dir / "voice_manifest.json").write_text(
+        json.dumps(
+            {
+                "backend": "voxcpm2_local",
+                "sample_rate": 48000,
+                "total_narration_sec": round(4.1 * len(plan.beats), 2),
+                "segments": [
+                    {"beat_index": b.index, "duration_sec": 4.1, "text": b.narration_text}
+                    for b in plan.beats
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    good = harness.run_voice_gate(ep_dir, offline_eval=True)
+    assert good.passed_95 is True
+    assert good.voice_jev_95_score >= 95.0
+    assert good.watch_verdict_binary == "보고 싶다"
+    assert good.round_number == 2
+
+
+def test_gate_2_video_rejects_frozen_mp4_as_want_to_watch_false(
+    test_cfg: AppConfig,
+    tmp_path: Path,
+) -> None:
+    """Gate 2 must fail frozen/static MP4s (<85% live motion) with '보기 싫다'."""
+    from shorts_v2.harness.jev_gates import evaluate_video_gate_2
+    from shorts_v2.models import EffectType, VisualEffect
+    from shorts_v2.utils.media import run_ffmpeg
+
+    ep_dir = tmp_path / "gate2_frozen"
+    ep_dir.mkdir(parents=True, exist_ok=True)
+    frozen_mp4 = ep_dir / "frozen.mp4"
+    run_ffmpeg(
+        [
+            "-y",
+            "-f", "lavfi", "-i", "color=c=navy:s=1080x1920:r=30:d=12",
+            "-f", "lavfi", "-i", "sine=frequency=220:sample_rate=48000:duration=12",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-shortest", str(frozen_mp4),
+        ]
+    )
+    qa_png = ep_dir / "qa_frames.png"
+    Image.new("RGB", (1128, 1320), (20, 24, 30)).save(qa_png, format="PNG")
+    plan = EpisodePlan(
+        episode_id="gate2_frozen",
+        source_video_path=str(frozen_mp4),
+        source_duration_sec=12.0,
+        top_banner=TopBanner(line1="자신감 넘치던 형", line2="3초 만에 멘탈 붕괴"),
+        beats=[
+            Beat(
+                index=i,
+                phase=BeatPhase.HOOK if i == 1 else BeatPhase.CLIMAX,
+                role=SpeakerRole.NARRATOR,
+                source_start=0.0,
+                source_end=3.0,
+                narration_text="테스트 내레이션입니다!",
+                subtitle_text="테스트 자막!",
+                effects=[VisualEffect(type=EffectType.FREEZE_FRAME)] if i == 2 else [],
+            )
+            for i in range(1, 5)
+        ],
+        credit=CreditInfo(display_text="Source: Reddit / u/test"),
+        youtube=YouTubeMetadata(title="테스트", description="설명"),
+    )
+    rep = evaluate_video_gate_2(plan, ep_dir, qa_png, frozen_mp4, cfg=test_cfg, offline_eval=True)
+    assert rep.passed_95 is False
+    assert rep.watch_verdict_binary == "보기 싫다"
+    assert rep.live_motion_pct < 20.0
+    assert len(rep.scorer_scores) == 5
+
+
+def test_bilingual_japanese_5stage_gates_and_cliche_rejection(
+    test_cfg: AppConfig,
+    tmp_path: Path,
+) -> None:
+    """Japanese comedy Short passes bilingual Gate 1A/1B/1C cleanly, while Japanese clichés/TTS slang are blocked."""
+    from shorts_v2.harness.jev_gates import evaluate_voice_gate_1c
+    from shorts_v2.models import EffectType, VisualEffect
+
+    test_cfg.planning.default_language = "ja"
+    ep_dir = tmp_path / "jp_ep"
+    ep_dir.mkdir(parents=True, exist_ok=True)
+
+    jp_plan = EpisodePlan(
+        episode_id="jp_ep01",
+        source_video_path="/tmp/jp.mp4",
+        source_duration_sec=12.0,
+        concept_summary="仮設トイレを運ぶトラックが低い橋に激突して無料逆洗車になる爆笑オチ",
+        original_angle="日本の現場あるあると有給確定ツッコミで再構成したバラエティ解説",
+        top_banner=TopBanner(line1="仮設トイレ運んだトラック", line2="低い橋で無料の逆洗車確定"),
+        beats=[
+            Beat(
+                index=1,
+                phase=BeatPhase.HOOK,
+                role=SpeakerRole.NARRATOR,
+                source_start=0.0,
+                source_end=2.5,
+                narration_text="ちょっと待って、あのトラック、かせつトイレを積んだまま低い橋に突っ込む気ですか！？",
+                subtitle_text="ちょっと待って、その高さ絶対ヤバい！",
+                effects=[VisualEffect(type=EffectType.CALLOUT_ARROW, label="高さアウト！")],
+            ),
+            Beat(
+                index=2,
+                phase=BeatPhase.BUILDUP,
+                role=SpeakerRole.INNER_THOUGHT,
+                source_start=2.5,
+                source_end=5.0,
+                narration_text="「まあギリいけるっしょ！」って自信満々でアクセル踏んだ瞬間、悲劇が始まります。",
+                subtitle_text="（まあギリいけるっしょ！）",
+                effects=[VisualEffect(type=EffectType.CALLOUT_CIRCLE, label="ここ注目！")],
+            ),
+            Beat(
+                index=3,
+                phase=BeatPhase.CLIMAX,
+                role=SpeakerRole.PUNCHLINE,
+                source_start=5.0,
+                source_end=8.0,
+                narration_text="ガツン！一撃でトイレが吹き飛んで、うしろの車にどろみずシャワー直撃！これはガチで絶望確定です！",
+                subtitle_text="秒で無料の逆洗車確定www",
+                effects=[VisualEffect(type=EffectType.FREEZE_FRAME, label="瞬間スロー再生！")],
+            ),
+            Beat(
+                index=4,
+                phase=BeatPhase.TAKEAWAY,
+                role=SpeakerRole.CTA,
+                source_start=8.0,
+                source_end=12.0,
+                narration_text="きょうの現場は強制有給確定ですね！みんなならこの状況どうする？コメントで教えてね！",
+                subtitle_text="みんなならどうする？コメント欄へ！",
+                effects=[VisualEffect(type=EffectType.REACTION_BADGE, label="有給確定")],
+            ),
+        ],
+        credit=CreditInfo(display_text="出典: Reddit / u/jp_test"),
+        youtube=YouTubeMetadata(title="仮設トイレ運んでたら低い橋で強制有給確定", description="海外バズ動画"),
+    )
+
+    hook_rep = evaluate_hook_gate_1a(jp_plan, ep_dir, test_cfg, offline_eval=True)
+    assert hook_rep.target_language == "ja"
+    assert hook_rep.passed_95 is True
+    assert hook_rep.watch_verdict_binary == "보고 싶다"
+    assert len(hook_rep.scorer_scores) == 4
+
+    script_rep = evaluate_script_gate_1b(jp_plan, ep_dir, test_cfg, offline_eval=True)
+    assert script_rep.target_language == "ja"
+    assert script_rep.passed_95 is True
+    assert script_rep.watch_verdict_binary == "보고 싶다"
+    assert len(script_rep.scorer_scores) == 6
+    assert len(script_rep.localization_lint_issues) == 0
+
+    # Voice Gate 1C passes on clean Japanese VoxCPM2 manifest
+    (ep_dir / "voice_manifest.json").write_text(
+        json.dumps(
+            {
+                "backend": "voxcpm2_local",
+                "sample_rate": 48000,
+                "total_narration_sec": 17.6,
+                "segments": [
+                    {"beat_index": b.index, "duration_sec": 4.4, "text": b.narration_text}
+                    for b in jp_plan.beats
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    voice_rep = evaluate_voice_gate_1c(jp_plan, ep_dir, test_cfg, offline_eval=True)
+    assert voice_rep.passed_95 is True
+    assert voice_rep.watch_verdict_binary == "보고 싶다"
+
+    # Cliché Japanese intro + raw 'www' in TTS narration MUST be rejected
+    bad_jp = jp_plan.model_copy(deep=True)
+    bad_jp.beats[0].narration_text = "こんにちは！チャンネル登録お願いします！すごく笑えるwww"
+    bad_rep = evaluate_script_gate_1b(bad_jp, ep_dir, test_cfg, offline_eval=True)
+    assert bad_rep.passed_95 is False
+    assert bad_rep.watch_verdict_binary == "보기 싫다"
+    assert len(bad_rep.localization_lint_issues) >= 3
+
+

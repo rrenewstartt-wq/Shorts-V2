@@ -414,6 +414,32 @@ def _cmd_harness_signoff(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_harness_jev_source(args: argparse.Namespace) -> int:
+    from shorts_v2.harness.runner import StudioHarness
+
+    cfg = load_config(args.config)
+    ep_dir = Path(args.episode_dir).resolve()
+    rep = StudioHarness(cfg).run_source_gate(
+        ep_dir,
+        offline_eval=args.offline_eval,
+        agent_id=args.agent_id,
+    )
+    color = "green" if rep.passed_95 else "red"
+    table = Table(
+        title=f"Gate 0 — Source & Premise 4-Scorer (Round #{rep.round_number} · [{color}]{rep.source_jev_95_score} · {rep.watch_verdict_binary}[/{color}])"
+    )
+    table.add_column("Scorer", style="cyan")
+    table.add_column("Raw", justify="right")
+    table.add_column("Parity", justify="right")
+    for name, vals in rep.scorer_scores.items():
+        table.add_row(name, f"{vals['raw']}", f"{vals['parity']}")
+    console.print(table)
+    console.print(f"Keyframes Sheet: [cyan]{rep.keyframes_sheet_path}[/cyan] (mode={rep.evaluation_mode})")
+    for f in rep.failures:
+        console.print(f"[red]Fail:[/red] {escape(f)}")
+    return 0 if rep.passed_95 else 2
+
+
 def _cmd_harness_jev_hook(args: argparse.Namespace) -> int:
     from shorts_v2.harness.jev_gates import HookCandidate
     from shorts_v2.harness.runner import StudioHarness
@@ -435,13 +461,22 @@ def _cmd_harness_jev_hook(args: argparse.Namespace) -> int:
     color = "green" if rep.passed_95 else "red"
     console.print(
         Panel(
-            f"Verdict: [{color}]{'PASS' if rep.passed_95 else 'REJECT'}[/{color}] · '{rep.watch_verdict_binary}'\n"
+            f"Verdict: [{color}]{'PASS' if rep.passed_95 else 'REJECT'}[/{color}] · '{rep.watch_verdict_binary}' (Round #{rep.round_number}, lang={rep.target_language})\n"
             f"Hook Parity 95+ Score: [bold]{rep.hook_jev_95_score}[/bold] (raw={rep.winner_raw_score}, ref={rep.ref_baseline_raw_score})\n"
             f"H2H Click Win: {rep.h2h_prefer_click_pct}% | Mode: {rep.evaluation_mode} ({rep.model})\n"
             f"Winner: [{rep.winner_id}] {rep.winner_line1} / {rep.winner_line2}",
-            title="Gate 1A — Hook Lab",
+            title="Gate 1A — Hook Lab (4-Scorer)",
         )
     )
+    if rep.scorer_scores:
+        table = Table(title="Gate 1A Scorer Breakdown")
+        table.add_column("Scorer", style="cyan")
+        table.add_column("Raw", justify="right")
+        table.add_column("Ref", justify="right")
+        table.add_column("Parity", justify="right")
+        for name, vals in rep.scorer_scores.items():
+            table.add_row(name, f"{vals['raw']}", f"{vals['ref_baseline']}", f"{vals['parity']}")
+        console.print(table)
     for f in rep.failures:
         console.print(f"[red]Fail:[/red] {escape(f)}")
     return 0 if rep.passed_95 else 2
@@ -458,7 +493,9 @@ def _cmd_harness_jev_score(args: argparse.Namespace) -> int:
         agent_id=args.agent_id,
     )
     color = "green" if rep.passed_95 else "red"
-    table = Table(title=f"Gate 1B — Comedy Script 5-Scorer ([{color}]{rep.script_jev_95_score} · {rep.watch_verdict_binary}[/{color}])")
+    table = Table(
+        title=f"Gate 1B — Comedy Script 6-Scorer (Round #{rep.round_number} · {rep.target_language} · [{color}]{rep.script_jev_95_score} · {rep.watch_verdict_binary}[/{color}])"
+    )
     table.add_column("Scorer", style="cyan")
     table.add_column("Raw", justify="right")
     table.add_column("Ref", justify="right")
@@ -471,6 +508,34 @@ def _cmd_harness_jev_score(args: argparse.Namespace) -> int:
     return 0 if rep.passed_95 else 2
 
 
+def _cmd_harness_jev_voice(args: argparse.Namespace) -> int:
+    from shorts_v2.harness.runner import StudioHarness
+
+    cfg = load_config(args.config)
+    ep_dir = Path(args.episode_dir).resolve()
+    rep = StudioHarness(cfg).run_voice_gate(
+        ep_dir,
+        offline_eval=args.offline_eval,
+        agent_id=args.agent_id,
+    )
+    color = "green" if rep.passed_95 else "red"
+    table = Table(
+        title=f"Gate 1C — Voice & Audio 4-Scorer (Round #{rep.round_number} · {rep.backend} · [{color}]{rep.voice_jev_95_score} · {rep.watch_verdict_binary}[/{color}])"
+    )
+    table.add_column("Scorer", style="cyan")
+    table.add_column("Raw", justify="right")
+    table.add_column("Parity", justify="right")
+    for name, vals in rep.scorer_scores.items():
+        table.add_row(name, f"{vals['raw']}", f"{vals['parity']}")
+    console.print(table)
+    console.print(
+        f"Total: {rep.total_narration_sec:.2f}s | Max beat: {rep.max_beat_dur_sec:.2f}s | Min CPS: {rep.min_chars_per_sec:.2f} (mode={rep.evaluation_mode})"
+    )
+    for f in rep.failures:
+        console.print(f"[red]Fail:[/red] {escape(f)}")
+    return 0 if rep.passed_95 else 2
+
+
 def _cmd_harness_jev_video(args: argparse.Namespace) -> int:
     from shorts_v2.harness.runner import StudioHarness
 
@@ -478,17 +543,67 @@ def _cmd_harness_jev_video(args: argparse.Namespace) -> int:
     ep_dir = Path(args.episode_dir).resolve()
     rep = StudioHarness(cfg).run_video_gate(ep_dir, offline_eval=args.offline_eval)
     color = "green" if rep.passed_95 else "red"
-    table = Table(title=f"Gate 2 — Multimodal Video Parity ([{color}]{rep.video_parity_95_score} · {rep.watch_verdict_binary}[/{color}])")
-    table.add_column("Axis", style="cyan")
+    table = Table(
+        title=f"Gate 2 — Multimodal Video 5-Scorer (Round #{rep.round_number} · [{color}]{rep.video_parity_95_score} · {rep.watch_verdict_binary}[/{color}])"
+    )
+    table.add_column("Scorer / Axis", style="cyan")
     table.add_column("Raw", justify="right")
     table.add_column("Parity", justify="right")
+    for sc, vals in rep.scorer_scores.items():
+        table.add_row(f"[bold]{sc}[/bold]", f"{vals['raw']}", f"{vals['parity']}")
     for ax, vals in rep.axis_scores.items():
-        table.add_row(ax, f"{vals['raw']}", f"{vals['parity']}")
+        table.add_row(f"  {ax}", f"{vals['raw']}", f"{vals['parity']}")
     console.print(table)
-    console.print(f"MP4 SHA-256: [cyan]{rep.final_mp4_sha256[:24]}...[/cyan] (mode={rep.evaluation_mode})")
+    console.print(
+        f"Live motion: {rep.live_motion_pct:.1f}% (max_freeze={rep.max_static_streak_sec:.2f}s) | "
+        f"MP4 SHA-256: [cyan]{rep.final_mp4_sha256[:24]}...[/cyan] (mode={rep.evaluation_mode})"
+    )
     for f in rep.failures:
         console.print(f"[red]Fail:[/red] {escape(f)}")
     return 0 if rep.passed_95 else 2
+
+
+def _cmd_harness_jev_all(args: argparse.Namespace) -> int:
+    from shorts_v2.harness.runner import StudioHarness
+
+    cfg = load_config(args.config)
+    ep_dir = Path(args.episode_dir).resolve()
+    rep = StudioHarness(cfg).run_all_jev_gates(
+        ep_dir,
+        offline_eval=args.offline_eval,
+        apply_hook_winner=args.apply_hook,
+    )
+    color = "green" if rep.all_passed_95 else "red"
+    table = Table(
+        title=(
+            f"5-Stage 23-Scorer TypeSafe Jev Verdict — [{color}]{rep.final_watch_verdict}[/{color}] "
+            f"({rep.stages_passed_95}/{rep.stages_total} stages 95+, {rep.total_scorers_evaluated}/23 scorers)"
+        )
+    )
+    table.add_column("Stage", style="cyan")
+    table.add_column("Round", justify="right")
+    table.add_column("Mode")
+    table.add_column("Score", justify="right")
+    table.add_column("Scorers", justify="right")
+    table.add_column("Status")
+    table.add_column("Viewer Verdict")
+    for s in rep.stage_summaries:
+        st_col = "green" if s["passed_95"] else "red"
+        table.add_row(
+            s["label"],
+            f"#{s['round']}",
+            s["evaluation_mode"],
+            f"{s['score_95']}",
+            str(s["scorer_count"]),
+            f"[{st_col}]{s['status']}[/{st_col}]",
+            f"[{st_col}]{s['watch_verdict']}[/{st_col}]",
+        )
+    console.print(table)
+    console.print(f"Summary -> [cyan]{ep_dir / 'jev_audit' / 'full_5stage_verdict.md'}[/cyan]")
+    for act in rep.next_fix_actions:
+        console.print(f"[yellow]Fix:[/yellow] {escape(act)}")
+    return 0 if rep.all_passed_95 else 2
+
 
 
 def _cmd_harness_watch_qa(args: argparse.Namespace) -> int:
@@ -782,7 +897,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_hsign.add_argument("--notes", default="")
     p_hsign.set_defaults(func=_cmd_harness_signoff)
 
-    p_hhook = h_sub.add_parser("jev-hook", help="Gate 1A: Hook Team 5+ candidate duel (95+ & '보고 싶다')")
+    p_hsrc = h_sub.add_parser("jev-source", help="Gate 0: Sourcing & Premise 4-Scorer on keyframes sheet (95+ & '보고 싶다')")
+    p_hsrc.add_argument("episode_dir")
+    p_hsrc.add_argument("--offline-eval", action="store_true", help="Run explicit dry-run heuristic evaluator")
+    p_hsrc.add_argument("--agent-id", default="beat_forensics_agent")
+    p_hsrc.set_defaults(func=_cmd_harness_jev_source)
+
+    p_hhook = h_sub.add_parser("jev-hook", help="Gate 1A: Hook Team 4-Scorer 5+ candidate duel (95+ & '보고 싶다')")
     p_hhook.add_argument("episode_dir")
     p_hhook.add_argument("--candidates", default=None, help="Path to JSON array of competing hook candidates")
     p_hhook.add_argument("--offline-eval", action="store_true", help="Run explicit dry-run heuristic evaluator")
@@ -790,16 +911,28 @@ def build_parser() -> argparse.ArgumentParser:
     p_hhook.add_argument("--agent-id", default="hook_lab_agent")
     p_hhook.set_defaults(func=_cmd_harness_jev_hook)
 
-    p_hscr = h_sub.add_parser("jev-score", help="Gate 1B: Comedy Script 5-Scorer + H2H (95+ & '보고 싶다')")
+    p_hscr = h_sub.add_parser("jev-score", help="Gate 1B: Comedy Script 6-Scorer + H2H (95+ & '보고 싶다')")
     p_hscr.add_argument("episode_dir")
     p_hscr.add_argument("--offline-eval", action="store_true", help="Run explicit dry-run heuristic evaluator")
     p_hscr.add_argument("--agent-id", default="comedy_script_agent")
     p_hscr.set_defaults(func=_cmd_harness_jev_score)
 
-    p_hvid = h_sub.add_parser("jev-video", help="Gate 2: Multimodal Video Parity on qa_frames.png (95+)")
+    p_hvc = h_sub.add_parser("jev-voice", help="Gate 1C: VoxCPM2 Voice Delivery 4-Scorer (95+ & '보고 싶다')")
+    p_hvc.add_argument("episode_dir")
+    p_hvc.add_argument("--offline-eval", action="store_true", help="Run explicit dry-run heuristic evaluator")
+    p_hvc.add_argument("--agent-id", default="voxcpm2_voice_agent")
+    p_hvc.set_defaults(func=_cmd_harness_jev_voice)
+
+    p_hvid = h_sub.add_parser("jev-video", help="Gate 2: Multimodal Video 5-Scorer on qa_frames.png (95+ & '보고 싶다')")
     p_hvid.add_argument("episode_dir")
     p_hvid.add_argument("--offline-eval", action="store_true", help="Run explicit dry-run heuristic evaluator")
     p_hvid.set_defaults(func=_cmd_harness_jev_video)
+
+    p_hall = h_sub.add_parser("jev-all", help="Run ALL 5 Jev Stages (23 Scorers) & emit holistic '보고 싶다 / 보기 싫다' verdict")
+    p_hall.add_argument("episode_dir")
+    p_hall.add_argument("--offline-eval", action="store_true", help="Run explicit dry-run heuristic evaluator")
+    p_hall.add_argument("--apply-hook", action="store_true", help="Apply Gate 1A winning hook to episode.json")
+    p_hall.set_defaults(func=_cmd_harness_jev_all)
 
     p_hqa = h_sub.add_parser("watch-qa", help="Record independent 08_independent_qa watch-and-listen signoff")
     p_hqa.add_argument("episode_dir")

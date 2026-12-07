@@ -18,8 +18,14 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from shorts_v2.config import AppConfig
-from shorts_v2.harness.jev_gates import HookGateReport, ScriptGateReport, VideoGateReport
-from shorts_v2.harness.korean_lint import lint_korean_script
+from shorts_v2.harness.jev_gates import (
+    HookGateReport,
+    ScriptGateReport,
+    SourceGateReport,
+    VideoGateReport,
+    VoiceGateReport,
+)
+from shorts_v2.harness.korean_lint import lint_script_localization
 from shorts_v2.harness.registry import COUNCILS, DIVISIONS
 from shorts_v2.harness.state import (
     CouncilSignoff,
@@ -327,19 +333,19 @@ class CouncilAuditor:
                 )
             )
 
-        # 4b) Live Korean Localization & Anti-Calque Lint on episode.json (catches late manual edits too)
+        # 4b) Live Bilingual Localization & Anti-Calque Lint on episode.json (catches late manual edits too)
         ep_json_path = ep_dir / "episode.json"
         korean_lint_ok = True
         if ep_json_path.exists():
             live_plan = EpisodePlan.model_validate_json(ep_json_path.read_text(encoding="utf-8"))
-            lint_rep = lint_korean_script(live_plan)
+            lint_rep = lint_script_localization(live_plan, language=self.cfg.planning.default_language)
             korean_lint_ok = lint_rep.passed
             if korean_lint_ok:
                 findings.append(
                     CouncilAuditFinding(
                         scope="gate:korean_localization_lint",
                         passed=True,
-                        detail="한국어 자연스러움·비직역 린트 통과 (영문 밈 직역/번역투 0건)",
+                        detail="로컬라이징·비직역 린트 통과 (영문 밈 직역/번역투/상투어 0건)",
                     )
                 )
             else:
@@ -348,7 +354,7 @@ class CouncilAuditor:
                     CouncilAuditFinding(
                         scope="gate:korean_localization_lint",
                         passed=False,
-                        detail=f"한국어 직역·번역투 감지({len(lint_rep.issues)}건): {hits}",
+                        detail=f"직역·번역투·상투어 감지({len(lint_rep.issues)}건): {hits}",
                     )
                 )
 
@@ -382,13 +388,78 @@ class CouncilAuditor:
                 )
             )
 
+        # 4d) Optional Gate 0 (Source 4-Scorer) & Gate 1C (Voice 4-Scorer) audit (enforced if present or strict_jev)
+        source_gate_ok = True
+        src_gate_path = ep_dir / "jev_audit" / "source_gate_latest.json"
+        if src_gate_path.exists():
+            src_rep = SourceGateReport.model_validate_json(src_gate_path.read_text(encoding="utf-8"))
+            mode_ok = (not strict_jev) or (src_rep.evaluation_mode == "jev_live")
+            source_gate_ok = (
+                src_rep.passed_95
+                and src_rep.source_jev_95_score >= 95.0
+                and src_rep.watch_verdict_binary == "보고 싶다"
+                and mode_ok
+            )
+            findings.append(
+                CouncilAuditFinding(
+                    scope="gate:gate_0_source",
+                    passed=source_gate_ok,
+                    detail=(
+                        f"Gate 0: {src_rep.source_jev_95_score}점 / '{src_rep.watch_verdict_binary}' "
+                        f"(mode={src_rep.evaluation_mode}, passed={src_rep.passed_95})"
+                    ),
+                )
+            )
+        elif strict_jev:
+            source_gate_ok = False
+            findings.append(
+                CouncilAuditFinding(
+                    scope="gate:gate_0_source",
+                    passed=False,
+                    detail="Gate 0 리포트(`jev_audit/source_gate_latest.json`) 없음 (strict_jev 필수)",
+                )
+            )
+
+        voice_gate_ok = True
+        voice_gate_path = ep_dir / "jev_audit" / "voice_gate_latest.json"
+        if voice_gate_path.exists():
+            vg_rep = VoiceGateReport.model_validate_json(voice_gate_path.read_text(encoding="utf-8"))
+            mode_ok = (not strict_jev) or (vg_rep.evaluation_mode == "jev_live")
+            voice_gate_ok = (
+                vg_rep.passed_95
+                and vg_rep.voice_jev_95_score >= 95.0
+                and vg_rep.watch_verdict_binary == "보고 싶다"
+                and mode_ok
+            )
+            findings.append(
+                CouncilAuditFinding(
+                    scope="gate:gate_1c_voice",
+                    passed=voice_gate_ok,
+                    detail=(
+                        f"Gate 1C: {vg_rep.voice_jev_95_score}점 / '{vg_rep.watch_verdict_binary}' "
+                        f"(mode={vg_rep.evaluation_mode}, passed={vg_rep.passed_95})"
+                    ),
+                )
+            )
+        elif strict_jev:
+            voice_gate_ok = False
+            findings.append(
+                CouncilAuditFinding(
+                    scope="gate:gate_1c_voice",
+                    passed=False,
+                    detail="Gate 1C 리포트(`jev_audit/voice_gate_latest.json`) 없음 (strict_jev 필수)",
+                )
+            )
+
         # 8) Evaluate & sign off all 5 cross-team councils
         gate_map: dict[str, bool] = {
-            "risk_guard": div_pass.get("01_sourcing_radar", False) and div_pass.get("02_beat_forensics", False),
+            "risk_guard": div_pass.get("01_sourcing_radar", False)
+            and div_pass.get("02_beat_forensics", False)
+            and source_gate_ok,
             "gate_1a_hook": hook_ok,
             "gate_1b_script": script_ok and korean_lint_ok,
             "ypp_auditor": ypp_ok,
-            "render_integrity": render_ok and voice_real_ok,
+            "render_integrity": render_ok and voice_real_ok and voice_gate_ok,
             "gate_2_video": video_ok,
             "independent_qa_integrity": qa_integrity_ok and korean_lint_ok,
         }
