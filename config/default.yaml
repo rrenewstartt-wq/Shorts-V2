@@ -11,17 +11,22 @@ channel:
   drive_root_folder_id: "1HgK5g0Qylm37Zoqeve09dgKQwZYMWDJe"
 
 sourcing:
+  # Multi-region worldwide ordinary-UGC communities (anti-US/single-platform concentration)
   subreddits:
     - Unexpected
     - ContagiousLaughter
-    - funny
-    - WatchPeopleDieInside
-    - instant_regret
-    - Whatcouldgowrong
-    - nonononoyes
-    - yesyesyesno
     - AnimalsBeingDerps
     - MadeMeSmile
+    - WatchPeopleDieInside
+    - instant_regret
+    - CasualUK
+    - de
+    - france
+    - BakaNewsJP
+    - eu_nvr
+    - memesmexico
+    - australia
+    - Philippines
   sort: "top"
   time_filter: "week"
   limit_per_subreddit: 15
@@ -31,6 +36,12 @@ sourcing:
   max_duration_sec: 55.0
   require_audio: false
   allow_nsfw: false
+  global_communities_enabled: true
+  # Hard anti-mega-influencer & anti-concentration caps
+  max_creator_followers: 100000
+  max_platform_share: 0.35
+  max_region_share: 0.45
+  max_consecutive_same_platform: 2
   # Known licensing agencies & high-risk claim aggregators to automatically reject/flag
   agency_blocklist:
     - viralhog
@@ -39,6 +50,7 @@ sourcing:
     - newsflare
     - storyful
     - collab
+    - collabdrm
     - ladbible
     - unilad
     - failarmy
@@ -48,6 +60,7 @@ sourcing:
     - afv
     - bviral
     - wooglobe
+    - jellysmack
     - videobible
     - peopleareawesome
     - thepetcollective
@@ -60,8 +73,8 @@ planning:
   model: "gpt-4o-mini"
   base_url: "https://api.openai.com/v1"
   keyframes_count: 8
-  target_min_duration_sec: 20.0
-  target_max_duration_sec: 52.0
+  target_min_duration_sec: 13.0
+  target_max_duration_sec: 45.0
   default_language: "ko"
 
 ypp:
@@ -124,8 +137,10 @@ render:
   cold_open_climax_sec: 0.0
   source_audio_duck_db: -18.0
   source_audio_normal_db: -6.0
-  bgm_volume_db: -22.0
+  bgm_volume_db: -23.0
   sfx_volume_db: -9.0
   enable_procedural_sfx: true
-  bgm_path: null
+  enable_dynamic_subtitles: true
+  bgm_sidechain_ducking: true
+  bgm_path: "assets/bgm/comedy_kr_bounce.wav"
   custom_font_path: null

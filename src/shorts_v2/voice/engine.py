@@ -21,8 +21,70 @@ from shorts_v2.voice.profiles import VoiceProfileManager
 import re
 
 
+# Proven cross-lingual VoxCPM2 Japanese homograph / compound misread overrides.
+# Viewer-facing `narration_text` keeps 100% natural standard Japanese kanji;
+# this map applies strictly inside the TTS engine call so VoxCPM2 pronounces every word accurately.
+JAPANESE_TTS_READING_OVERRIDES: tuple[tuple[str, str], ...] = (
+    ("真冬", "まふゆ"),
+    ("小型犬", "こがたけん"),
+    ("水浴び", "みずあび"),
+    ("真っ二つ", "まっぷたつ"),
+    ("胸元", "むなもと"),
+    ("防寒", "ぼうかん"),
+    ("二往復", "におうふく"),
+    ("露骨", "ろこつ"),
+    ("怖くても", "こわくても"),
+    ("最後は", "さいごわ"),
+    ("証拠隠滅", "しょうこいんめつ"),
+    ("両手バンザイ", "りょうてバンザイ"),
+    ("大の字", "だいのじ"),
+    ("少し整える", "すこしととのえる"),
+    ("美容院代", "びよういんだい"),
+    ("特等席", "とくとうせき"),
+    ("傾ける", "かたむける"),
+    ("一匹", "いっぴき"),
+    ("八匹", "ハッピキ"),
+    ("貸切", "かしきり"),
+    ("別犬", "べつけん"),
+    ("豹変", "ひょうへん"),
+    ("二羽", "にわ"),
+    ("三秒間", "さんびょうかん"),
+    ("八秒間", "ハチびょうかん"),
+    ("八秒", "ハチびょう"),
+    ("一秒後", "イチびょうご"),
+    ("三秒後", "サンびょうご"),
+    ("五倍", "ごばい"),
+    ("八倍", "ハチばい"),
+    ("大暴走", "だいぼうそう"),
+    ("下校", "げこう"),
+    ("娘さん", "むすめさん"),
+    ("鉄骨", "てっこつ"),
+    ("ひとり占め", "ひとりじめ"),
+    ("大噴射", "だいふんしゃ"),
+)
+
+_JP_KANA_DETECT_RE = re.compile(r"[\u3040-\u309F\u30A0-\u30FF]")
+
+
+def prepare_japanese_tts_text(text: str) -> str:
+    """Convert known VoxCPM2 Japanese kanji homograph traps to unambiguous kana strictly for TTS synthesis."""
+    s = (text or "").strip()
+    if not s or not _JP_KANA_DETECT_RE.search(s):
+        return s
+    # Strip raw Japanese chat glyphs (`w`/`ｗ`) and brackets just in case
+    s = re.sub(r"(?<![A-Za-z0-9])[wｗ]+(?![A-Za-z0-9])", "", s)
+    s = re.sub(r"\[[^\]]+\]|【[^】]+】", "", s)
+    # Remove quotation brackets that sometimes cause VoxCPM2 hesitation clicks at beat onset
+    s = s.replace("「", "").replace("」", "")
+    for src, reading in JAPANESE_TTS_READING_OVERRIDES:
+        s = s.replace(src, reading)
+    # Standalone 蝶 (not already 蝶々) -> ちょうちょう to prevent 地方(ちほう) misreads
+    s = re.sub(r"蝶(?!々)", "ちょうちょう", s)
+    return re.sub(r"\s{2,}", " ", s).strip()
+
+
 def sanitize_korean_tts_text(text: str) -> str:
-    """Clean chat slang glyphs (ㅋㅋ, ㅎㅎ, ;;) that shouldn't be literally vocalized by TTS."""
+    """Clean chat slang glyphs (ㅋㅋ, ㅎㅎ, ;;) and apply Japanese phonetic safety if Japanese kana is present."""
     s = (text or "").strip()
     # Mid-sentence slang -> clean period pause; trailing slang -> remove cleanly
     s = re.sub(r"[ㅋㅎㅠㅜ]+(?=\s+\S)", ". ", s)
@@ -30,6 +92,8 @@ def sanitize_korean_tts_text(text: str) -> str:
     s = re.sub(r";{2,}", "", s)
     s = re.sub(r"\s+([.!?])", r"\1", s)
     s = re.sub(r"\s{2,}", " ", s).strip()
+    if _JP_KANA_DETECT_RE.search(s):
+        s = prepare_japanese_tts_text(s)
     return s
 
 
@@ -240,10 +304,12 @@ class VoxCPM2LocalEngine(VoiceEngine):
                     self._prompt_caches[cache_key] = tts_model.build_prompt_cache(
                         reference_wav_path=profile.reference_wav_path,
                     )
+            gen_max_len = 85 if len(text) <= 180 else 2000
             wav_tensor, _, _ = next(
                 tts_model._generate_with_prompt_cache(
                     target_text=kwargs["text"],
                     prompt_cache=self._prompt_caches[cache_key],
+                    max_len=gen_max_len,
                     inference_timesteps=kwargs["inference_timesteps"],
                     cfg_value=kwargs["cfg_value"],
                     retry_badcase=kwargs["retry_badcase"],
@@ -429,8 +495,9 @@ def synthesize_episode_narration(
         raw_wav = raw_dir / f"beat_{beat.index:02d}_raw.wav"
         master_wav = audio_dir / f"beat_{beat.index:02d}.wav"
 
+        spoken_input = (beat.tts_reading_override or "").strip() or beat.narration_text
         engine.synthesize_line(
-            text=beat.narration_text,
+            text=spoken_input,
             output_wav=raw_wav,
             profile=profile,
             style_instruction=style,
@@ -452,6 +519,7 @@ def synthesize_episode_narration(
                 "role": beat.role.value,
                 "style": style,
                 "text": beat.narration_text,
+                "tts_input_text": spoken_input,
                 "wav_path": beat.audio_path,
                 "duration_sec": beat.audio_duration_sec,
             }

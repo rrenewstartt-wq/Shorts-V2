@@ -519,6 +519,42 @@ class OfflineHeuristicEvaluator:
                         v = 0.90 if jp_narr_clean else 0.22
                     elif qid == "jpq_slang_and_tone_fit":
                         v = 0.88 if jp_all_lines_clean else 0.24
+                    elif qid == "jpq_calque_and_particle_strict":
+                        v = 0.90 if jp_all_lines_clean else 0.18
+                    elif qid.startswith("jpq_asr_b"):
+                        import difflib
+
+                        bkey = qid[len("jpq_asr_") :]
+                        beats_map = st.get("beats") if isinstance(st.get("beats"), dict) else {}
+                        entry = beats_map.get(bkey) if isinstance(beats_map.get(bkey), dict) else {}
+                        if entry:
+                            sim_b = difflib.SequenceMatcher(
+                                None,
+                                str(entry.get("intended", "")),
+                                str(entry.get("asr", "")),
+                            ).ratio()
+                            v = 0.90 if sim_b >= 0.80 else 0.22
+                        else:
+                            v = 0.88 if jp_narr_clean else 0.22
+                    elif qid == "jpq_asr_semantic_fidelity":
+                        import difflib
+
+                        asr_pairs = st.get("asr_pairs") if isinstance(st.get("asr_pairs"), list) else []
+                        if asr_pairs:
+                            sims = [
+                                difflib.SequenceMatcher(
+                                    None,
+                                    str(p.get("intended_japanese", "")),
+                                    str(p.get("whisper_asr_transcript", "")),
+                                ).ratio()
+                                for p in asr_pairs
+                                if isinstance(p, dict)
+                            ]
+                            avg_s = sum(sims) / max(1, len(sims))
+                            min_s = min(sims) if sims else 1.0
+                            v = 0.90 if (avg_s >= 0.84 and min_s >= 0.78) else 0.22
+                        else:
+                            v = 0.88 if jp_narr_clean else 0.22
                     else:
                         v = 0.88 if jp_all_lines_clean else 0.22
                     answers[qid] = _score_answer(v, criteria)

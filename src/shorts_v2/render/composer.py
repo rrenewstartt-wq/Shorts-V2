@@ -86,20 +86,30 @@ class ShortsComposer:
             beat_windows=beat_windows,
         )
 
-        # 3) Render per-beat RGBA Pillow overlay PNGs (banner + speaker caption + callouts/badges)
-        overlay_pngs: list[tuple[Beat, float, float, Path]] = []
+        # 3) Render per-beat / per-chunk RGBA Pillow overlay PNGs (1.5-2.0s rapid-fire dynamic captions!)
+        overlay_slices: list[tuple[Beat, float, float, Path, str]] = []
+        qa_beat_ranges: list[tuple[float, float]] = []
         for beat, t_start, t_end in beat_windows:
             has_freeze_style = any(fx.type == EffectType.FREEZE_FRAME for fx in beat.effects)
-            ov_path = overlay_dir / f"beat_{beat.index:02d}.png"
-            render_beat_overlay_png(
-                output_path=ov_path,
-                banner=plan.top_banner,
-                credit=plan.credit,
-                beat=beat,
-                theme=self.theme,
-                include_freeze_fx=has_freeze_style,
-            )
-            overlay_pngs.append((beat, t_start, t_end, ov_path))
+            chunks = self._plan_beat_subtitle_chunks(beat, t_start, t_end)
+            fx_window_start = t_start
+            for ci, (cs, ce, sub_txt, inc_fx) in enumerate(chunks):
+                suffix = f"_c{ci:02d}" if len(chunks) > 1 else ""
+                ov_path = overlay_dir / f"beat_{beat.index:02d}{suffix}.png"
+                render_beat_overlay_png(
+                    output_path=ov_path,
+                    banner=plan.top_banner,
+                    credit=plan.credit,
+                    beat=beat,
+                    theme=self.theme,
+                    include_freeze_fx=(has_freeze_style and inc_fx),
+                    subtitle_override=sub_txt,
+                    include_effects=inc_fx,
+                )
+                overlay_slices.append((beat, cs, ce, ov_path, sub_txt))
+                if inc_fx and fx_window_start == t_start and ci > 0:
+                    fx_window_start = cs
+            qa_beat_ranges.append((fx_window_start, t_end))
 
         # 4) Single-pass multi-track composite: smooth video bed + timed overlays + mastered audio
         final_mp4 = episode_dir / f"{plan.episode_id}_short.mp4"
@@ -107,16 +117,17 @@ class ShortsComposer:
             plan=plan,
             video_bed_mp4=video_bed_mp4,
             bed_has_audio=source_probe.has_audio,
-            overlay_pngs=overlay_pngs,
+            beat_windows=beat_windows,
+            overlay_slices=overlay_slices,
             sfx_dir=sfx_dir,
             total_dur=total_dur,
             output_mp4=final_mp4,
         )
 
         srt_entries = [
-            (idx + 1, t_start, t_end, beat.subtitle_text.strip())
-            for idx, (beat, t_start, t_end, _) in enumerate(overlay_pngs)
-            if beat.subtitle_text.strip()
+            (idx + 1, cs, ce, sub_txt)
+            for idx, (_beat, cs, ce, _png, sub_txt) in enumerate(overlay_slices)
+            if sub_txt.strip()
         ]
         srt_path = episode_dir / "subtitles.srt"
         self._write_srt(srt_path, srt_entries)
@@ -125,12 +136,14 @@ class ShortsComposer:
         self._write_upload_pack(upload_pack, plan)
 
         qa_png = episode_dir / "qa_frames.png"
-        # Sample the sharpest frame inside each beat window (up to 6 frames) so QA shows crisp overlays & action
-        qa_ts = pick_sharp_beat_timestamps(
-            final_mp4,
-            [(s, e) for _, s, e, _ in overlay_pngs[:6]],
-        )
-        build_contact_sheet(final_mp4, qa_png, timestamps=qa_ts, cols=3, tile_width=360)
+        # 4-beat Shorts render cleanly as a 2x2 full grid (1 unique high-res tile per beat,
+        # zero repeated badges and zero blank slots); 5+ beat Shorts use the 3x2 contact sheet.
+        if len(qa_beat_ranges) == 4:
+            qa_ts = pick_sharp_beat_timestamps(final_mp4, qa_beat_ranges[:4])
+            build_contact_sheet(final_mp4, qa_png, timestamps=qa_ts, cols=2, tile_width=450)
+        else:
+            qa_ts = pick_sharp_beat_timestamps(final_mp4, qa_beat_ranges[:6])
+            build_contact_sheet(final_mp4, qa_png, timestamps=qa_ts, cols=3, tile_width=360)
 
         final_probe = probe_media(final_mp4)
         artifacts = RenderArtifacts(
@@ -240,9 +253,9 @@ class ShortsComposer:
                 )
                 covered += co_end - co_start
 
-        if target_dur <= act1_span * 1.18:
-            # Fits in a single continuous playthrough!
-            speed1 = max(0.85, min(1.20, act1_span / target_dur))
+        if target_dur <= act1_span * 1.95:
+            # Fits in a single continuous playthrough with ZERO scene repetition!
+            speed1 = max(0.51, min(1.20, act1_span / target_dur))
             acts.append(
                 {
                     "start": act1_start,
@@ -320,7 +333,7 @@ class ShortsComposer:
                     "zoom": round(base_z * 1.07, 3) if has_base_z else float(self.cfg.render.act2_zoom_factor),
                     "tx": base_tx if has_base_z else climax_tx,
                     "ty": base_ty if has_base_z else climax_ty,
-                    "blend": 1.0,
+                    "blend": 1.0 if rep_speed < 0.78 else 0.0,
                 }
             )
             covered += (rep_end - rep_start) / rep_speed
@@ -339,7 +352,7 @@ class ShortsComposer:
                         "zoom": base_z if has_base_z else (1.12 if loop_guard % 2 == 1 else 1.0),
                         "tx": base_tx if has_base_z else climax_tx,
                         "ty": base_ty if has_base_z else climax_ty,
-                        "blend": 1.0,
+                        "blend": 1.0 if tail_speed < 0.78 else 0.0,
                     }
                 )
                 covered += (act1_end - tail_start) / tail_speed
@@ -366,9 +379,9 @@ class ShortsComposer:
             use_blend = act["blend"] > 0.5
             act_dur = round((a_end - a_start) / a_speed, 3)
 
-            # Edge-preserving 30fps blend prevents double-exposure ghosting on fast camera pans
+            # Tighter scene=35 cut-detection prevents double-exposure ghosting across fast handheld camera pans
             interp = (
-                f",framerate=fps={fps}:interp_start=90:interp_end=165:scene=80"
+                f",framerate=fps={fps}:interp_start=110:interp_end=145:scene=35"
                 if use_blend
                 else f",fps={fps}"
             )
@@ -496,42 +509,79 @@ class ShortsComposer:
         )
         return output_mp4
 
+    def _plan_beat_subtitle_chunks(
+        self,
+        beat: Beat,
+        t_start: float,
+        t_end: float,
+    ) -> list[tuple[float, float, str, bool]]:
+        """Split a beat into rapid-fire 1.5-2.0s dynamic subtitle chunks with staged effect pop-in."""
+        chunks = (
+            [c.strip() for c in beat.subtitle_chunks if c.strip()]
+            if self.cfg.render.enable_dynamic_subtitles
+            else []
+        )
+        if len(chunks) >= 2:
+            weights = [max(4, len(c.replace("\n", "").replace(" ", ""))) for c in chunks]
+            total_w = float(sum(weights))
+            span = max(0.4, t_end - t_start)
+            cur = t_start
+            out: list[tuple[float, float, str, bool]] = []
+            for ci, (txt, w) in enumerate(zip(chunks, weights)):
+                nxt = t_end if ci == len(chunks) - 1 else round(cur + span * (w / total_w), 3)
+                # Beat 1 pops effects at 0.00s for immediate scroll-stop; Beats 2+ pop badges on chunk 1+!
+                inc_fx = (beat.index == 1) or (ci >= 1)
+                out.append((cur, nxt, txt, inc_fx))
+                cur = nxt
+            return out
+        return [(t_start, t_end, beat.subtitle_text.strip(), True)]
+
     def _composite_final_short(
         self,
         plan: EpisodePlan,
         video_bed_mp4: Path,
         bed_has_audio: bool,
-        overlay_pngs: list[tuple[Beat, float, float, Path]],
+        beat_windows: list[tuple[Beat, float, float]],
+        overlay_slices: list[tuple[Beat, float, float, Path, str]],
         sfx_dir: Path,
         total_dur: float,
         output_mp4: Path,
     ) -> Path:
-        """Composite all timed beat overlays & multi-track audio onto the continuous video bed in one pass."""
+        """Composite all timed dynamic overlays & multi-track sidechain-ducked audio onto the continuous video bed."""
         inputs: list[str] = ["-i", str(video_bed_mp4)]
         next_idx = 1
 
-        # Add overlay PNG inputs
+        # Build a single timed RGBA concat overlay stream (1 overlay filter instead of 18 chained overlays -> ~10x faster, identical pixels!)
         v_filters: list[str] = []
-        cur_v = "0:v"
-        for idx, (beat, t_start, t_end, png_path) in enumerate(overlay_pngs):
-            inputs.extend(["-i", str(png_path)])
+        if overlay_slices:
+            concat_path = output_mp4.parent / "work" / "overlays_concat.txt"
+            concat_path.parent.mkdir(parents=True, exist_ok=True)
+            lines: list[str] = []
+            for idx, (_beat, t_start, t_end, png_path, _sub_txt) in enumerate(overlay_slices):
+                dur_s = max(0.04, (total_dur + 0.1 - t_start) if idx == len(overlay_slices) - 1 else (t_end - t_start))
+                escaped = str(png_path.resolve()).replace("'", "'\\''")
+                lines.append(f"file '{escaped}'")
+                lines.append(f"duration {dur_s:.3f}")
+            # FFmpeg concat demuxer requires repeating the final file entry without duration so it holds cleanly to EOF
+            last_escaped = str(overlay_slices[-1][3].resolve()).replace("'", "'\\''")
+            lines.append(f"file '{last_escaped}'")
+            concat_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            inputs.extend(["-f", "concat", "-safe", "0", "-i", str(concat_path)])
             ov_idx = next_idx
             next_idx += 1
-            out_v = f"v_ov_{idx}"
-            # Ensure last overlay covers right through final frame cleanly
-            end_expr = total_dur + 0.1 if idx == len(overlay_pngs) - 1 else t_end - 0.001
             v_filters.append(
-                f"[{cur_v}][{ov_idx}:v]overlay=0:0:format=auto:eof_action=repeat:"
-                f"enable='between(t,{t_start:.3f},{end_expr:.3f})'[{out_v}]"
+                f"[0:v][{ov_idx}:v]overlay=0:0:format=auto:eof_action=repeat,format=yuv420p[vfinal]"
             )
-            cur_v = out_v
-        v_filters.append(f"[{cur_v}]format=yuv420p[vfinal]")
+        else:
+            v_filters.append("[0:v]format=yuv420p[vfinal]")
 
-        # Audio mix graph: silence bed + continuous ducked source audio + narration beats + SFX + optional BGM
+        # Audio mix graph: silence bed + continuous ducked source audio + narration beats + SFX + sidechain-ducked BGM
         a_filters: list[str] = [
             f"anullsrc=r=48000:cl=stereo,atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS[sil]"
         ]
         mix_labels: list[str] = ["[sil]"]
+        narr_labels: list[str] = []
 
         if bed_has_audio:
             src_db = (
@@ -542,22 +592,24 @@ class ShortsComposer:
             src_gain = self._db_to_amp(src_db)
             a_filters.append(
                 f"[0:a]aresample=48000,aformat=channel_layouts=stereo,volume={src_gain:.4f},"
-                f"apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f}[src_a]"
+                f"apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS[src_a]"
             )
             mix_labels.append("[src_a]")
 
-        for idx, (beat, t_start, _t_end, _) in enumerate(overlay_pngs):
+        for idx, (beat, t_start, _t_end) in enumerate(beat_windows):
             if beat.audio_path and Path(beat.audio_path).exists():
                 inputs.extend(["-i", beat.audio_path])
                 n_idx = next_idx
                 next_idx += 1
-                delay_ms = max(0, int(round(t_start * 1000)) + 30)
+                # Beat 1 hits at 0ms for instant scroll-stop audio hook; Beats 2+ keep crisp 20ms boundary breath
+                delay_ms = 0 if idx == 0 else max(0, int(round(t_start * 1000)) + 20)
                 lbl = f"narr_{idx}"
+                delay_chain = f"adelay={delay_ms}|{delay_ms}," if delay_ms > 0 else ""
                 a_filters.append(
                     f"[{n_idx}:a]aresample=48000,aformat=channel_layouts=stereo,"
-                    f"adelay={delay_ms}|{delay_ms},apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f}[{lbl}]"
+                    f"{delay_chain}apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS[{lbl}]"
                 )
-                mix_labels.append(f"[{lbl}]")
+                narr_labels.append(f"[{lbl}]")
 
             if self.cfg.render.enable_procedural_sfx:
                 sfx_wav = synthesize_sfx(beat.sfx, sfx_dir / f"beat_{beat.index:02d}_{beat.sfx.value}.wav")
@@ -566,25 +618,56 @@ class ShortsComposer:
                     s_idx = next_idx
                     next_idx += 1
                     sfx_gain = self._db_to_amp(self.cfg.render.sfx_volume_db)
-                    delay_ms = max(0, int(round(t_start * 1000)) + 15)
+                    delay_ms = 0 if idx == 0 else max(0, int(round(t_start * 1000)) + 15)
                     lbl = f"sfx_{idx}"
+                    delay_chain = f"adelay={delay_ms}|{delay_ms}," if delay_ms > 0 else ""
                     a_filters.append(
                         f"[{s_idx}:a]aresample=48000,aformat=channel_layouts=stereo,"
-                        f"volume={sfx_gain:.4f},adelay={delay_ms}|{delay_ms},"
-                        f"apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f}[{lbl}]"
+                        f"volume={sfx_gain:.4f},{delay_chain}"
+                        f"apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS[{lbl}]"
                     )
                     mix_labels.append(f"[{lbl}]")
 
         bgm_path = self._resolve_bgm_path()
+        use_sidechain = bool(
+            bgm_path is not None
+            and self.cfg.render.bgm_sidechain_ducking
+            and narr_labels
+        )
+
+        if use_sidechain:
+            if len(narr_labels) == 1:
+                a_filters.append(f"{narr_labels[0]}asplit=2[narr_out][narr_sc]")
+            else:
+                a_filters.append(
+                    f"{''.join(narr_labels)}amix=inputs={len(narr_labels)}:duration=first:normalize=0,"
+                    f"asplit=2[narr_out][narr_sc]"
+                )
+            mix_labels.append("[narr_out]")
+        else:
+            mix_labels.extend(narr_labels)
+
         if bgm_path is not None:
             inputs.extend(["-stream_loop", "-1", "-i", str(bgm_path)])
             b_idx = next_idx
             next_idx += 1
             bgm_gain = self._db_to_amp(self.cfg.render.bgm_volume_db)
-            a_filters.append(
+            fade_out_d = min(0.45, total_dur * 0.15)
+            fade_out_st = max(0.0, total_dur - fade_out_d)
+            bgm_eq_chain = (
                 f"[{b_idx}:a]aresample=48000,aformat=channel_layouts=stereo,"
-                f"volume={bgm_gain:.4f},atrim=0:{total_dur:.3f}[bgm_a]"
+                f"highpass=f=70,lowpass=f=12500,equalizer=f=2200:t=q:w=1.2:g=-4.5,"
+                f"atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS,"
+                f"afade=t=in:st=0:d=0.05,afade=t=out:st={fade_out_st:.3f}:d={fade_out_d:.3f},"
+                f"volume={bgm_gain:.4f}"
             )
+            if use_sidechain:
+                a_filters.append(f"{bgm_eq_chain}[bgm_pre]")
+                a_filters.append(
+                    "[bgm_pre][narr_sc]sidechaincompress=threshold=0.035:ratio=3.5:attack=25:release=220:makeup=1[bgm_a]"
+                )
+            else:
+                a_filters.append(f"{bgm_eq_chain}[bgm_a]")
             mix_labels.append("[bgm_a]")
 
         a_filters.append(
@@ -720,6 +803,9 @@ class ShortsComposer:
             p = Path(self.cfg.render.bgm_path)
             if p.exists():
                 return p
+            rel = self.cfg.project_root / p
+            if rel.exists():
+                return rel
         bgm_dir = self.cfg.assets_dir / "bgm"
         if bgm_dir.exists():
             for ext in ("*.mp3", "*.wav", "*.m4a"):

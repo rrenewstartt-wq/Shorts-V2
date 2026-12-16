@@ -146,6 +146,9 @@ def parse_reddit_listing_json(
             allow_nsfw=cfg.sourcing.allow_nsfw,
             channel_name=cfg.channel.name,
             channel_handle=cfg.channel.handle,
+            mega_creator_blocklist=cfg.sourcing.mega_creator_blocklist,
+            broadcast_blocklist=cfg.sourcing.broadcast_blocklist,
+            max_creator_followers=cfg.sourcing.max_creator_followers,
         )
         results.append(cand)
     return results
@@ -180,6 +183,9 @@ def parse_reddit_rss(xml_text: str, subreddit: str, cfg: AppConfig) -> list[Redd
             allow_nsfw=cfg.sourcing.allow_nsfw,
             channel_name=cfg.channel.name,
             channel_handle=cfg.channel.handle,
+            mega_creator_blocklist=cfg.sourcing.mega_creator_blocklist,
+            broadcast_blocklist=cfg.sourcing.broadcast_blocklist,
+            max_creator_followers=cfg.sourcing.max_creator_followers,
         )
         items.append(cand)
     return items

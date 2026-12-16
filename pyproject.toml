@@ -19,6 +19,9 @@ dependencies = [
     "fastapi>=0.111",
     "uvicorn>=0.30",
     "python-multipart>=0.0.9",
+    "jaconv>=0.4",
+    "pykakasi>=2.3",
+    "faster-whisper>=1.1",
 ]
 
 [project.optional-dependencies]

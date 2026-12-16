@@ -24,6 +24,8 @@ from shorts_v2.harness.jev_gates import (
     SourceGateReport,
     VideoGateReport,
     VoiceGateReport,
+    compute_banner_sha256,
+    compute_script_text_sha256,
 )
 from shorts_v2.harness.korean_lint import lint_script_localization
 from shorts_v2.harness.registry import COUNCILS, DIVISIONS
@@ -37,6 +39,7 @@ from shorts_v2.harness.state import (
     utc_now_iso,
 )
 from shorts_v2.models import EpisodePlan, RenderArtifacts, YppAuditReport
+from shorts_v2.sourcing.risk_guard import assess_candidate_risk
 
 
 class CouncilAuditFinding(BaseModel):
@@ -112,7 +115,12 @@ class CouncilAuditor:
                     )
                 )
 
-        # 2) Audit Gate 1A (Hook)
+        ep_json_path = ep_dir / "episode.json"
+        live_plan: EpisodePlan | None = None
+        if ep_json_path.exists():
+            live_plan = EpisodePlan.model_validate_json(ep_json_path.read_text(encoding="utf-8"))
+
+        # 2) Audit Gate 1A (Hook + banner SHA-256 freshness)
         hook_path = ep_dir / "jev_audit" / "hook_gate_latest.json"
         hook_ok = False
         hook_report: HookGateReport | None = None
@@ -121,11 +129,20 @@ class CouncilAuditor:
             mode_ok = (not strict_jev) or (hook_report.evaluation_mode == "jev_live")
             if hook_report.evaluation_mode != "jev_live":
                 warnings.append("Gate 1A가 `heuristic_dry_run` 모드로 평가되었습니다. 실전 배포 전 `TYPESAFE_API_KEY`로 라이브 Jev 평가를 실행하세요.")
+            banner_sha_ok = (
+                (live_plan is None)
+                or (not hook_report.banner_sha256)
+                or (
+                    hook_report.banner_sha256
+                    == compute_banner_sha256(live_plan.top_banner.line1, live_plan.top_banner.line2)
+                )
+            )
             hook_ok = (
                 hook_report.passed_95
                 and hook_report.hook_jev_95_score >= 95.0
                 and hook_report.watch_verdict_binary == "보고 싶다"
                 and mode_ok
+                and banner_sha_ok
             )
             findings.append(
                 CouncilAuditFinding(
@@ -133,7 +150,7 @@ class CouncilAuditor:
                     passed=hook_ok,
                     detail=(
                         f"Gate 1A: {hook_report.hook_jev_95_score}점 / '{hook_report.watch_verdict_binary}' "
-                        f"(mode={hook_report.evaluation_mode}, passed={hook_report.passed_95})"
+                        f"(mode={hook_report.evaluation_mode}, passed={hook_report.passed_95}, banner_sha_ok={banner_sha_ok})"
                     ),
                 )
             )
@@ -146,7 +163,7 @@ class CouncilAuditor:
                 )
             )
 
-        # 3) Audit Gate 1B (Script)
+        # 3) Audit Gate 1B (Script + script SHA-256 freshness)
         script_path = ep_dir / "jev_audit" / "script_gate_latest.json"
         script_ok = False
         script_report: ScriptGateReport | None = None
@@ -155,11 +172,17 @@ class CouncilAuditor:
             mode_ok = (not strict_jev) or (script_report.evaluation_mode == "jev_live")
             if script_report.evaluation_mode != "jev_live":
                 warnings.append("Gate 1B가 `heuristic_dry_run` 모드로 평가되었습니다.")
+            script_sha_ok = (
+                (live_plan is None)
+                or (not script_report.script_text_sha256)
+                or (script_report.script_text_sha256 == compute_script_text_sha256(live_plan))
+            )
             script_ok = (
                 script_report.passed_95
                 and script_report.script_jev_95_score >= 95.0
                 and script_report.watch_verdict_binary == "보고 싶다"
                 and mode_ok
+                and script_sha_ok
             )
             findings.append(
                 CouncilAuditFinding(
@@ -167,7 +190,7 @@ class CouncilAuditor:
                     passed=script_ok,
                     detail=(
                         f"Gate 1B: {script_report.script_jev_95_score}점 / '{script_report.watch_verdict_binary}' "
-                        f"(mode={script_report.evaluation_mode}, passed={script_report.passed_95})"
+                        f"(mode={script_report.evaluation_mode}, passed={script_report.passed_95}, script_sha_ok={script_sha_ok})"
                     ),
                 )
             )
@@ -334,10 +357,9 @@ class CouncilAuditor:
             )
 
         # 4b) Live Bilingual Localization & Anti-Calque Lint on episode.json (catches late manual edits too)
-        ep_json_path = ep_dir / "episode.json"
         korean_lint_ok = True
-        if ep_json_path.exists():
-            live_plan = EpisodePlan.model_validate_json(ep_json_path.read_text(encoding="utf-8"))
+        sourcing_rights_ok = True
+        if live_plan is not None:
             lint_rep = lint_script_localization(live_plan, language=self.cfg.planning.default_language)
             korean_lint_ok = lint_rep.passed
             if korean_lint_ok:
@@ -345,7 +367,7 @@ class CouncilAuditor:
                     CouncilAuditFinding(
                         scope="gate:korean_localization_lint",
                         passed=True,
-                        detail="로컬라이징·비직역 린트 통과 (영문 밈 직역/번역투/상투어 0건)",
+                        detail="로컬라이징·비직역 린트 통과 (영문/한일 직역·번역투·조사오류·클리셰 0건)",
                     )
                 )
             else:
@@ -354,7 +376,39 @@ class CouncilAuditor:
                     CouncilAuditFinding(
                         scope="gate:korean_localization_lint",
                         passed=False,
-                        detail=f"직역·번역투·상투어 감지({len(lint_rep.issues)}건): {hits}",
+                        detail=f"직역·번역투·조사오류·클리셰 감지({len(lint_rep.issues)}건): {hits}",
+                    )
+                )
+
+            # 4b-2) Hardened Copyright / Mega-Creator / Broadcast Firewall on candidate metadata
+            cand_to_screen = live_plan.candidate
+            if cand_to_screen is None and (ep_dir / "candidate.json").exists():
+                try:
+                    from shorts_v2.models import RedditCandidate
+
+                    cand_to_screen = RedditCandidate.model_validate_json(
+                        (ep_dir / "candidate.json").read_text(encoding="utf-8")
+                    )
+                except Exception:
+                    cand_to_screen = None
+            if cand_to_screen is not None:
+                risk = assess_candidate_risk(
+                    cand_to_screen,
+                    agency_blocklist=self.cfg.sourcing.agency_blocklist,
+                    mega_creator_blocklist=self.cfg.sourcing.mega_creator_blocklist,
+                    broadcast_blocklist=self.cfg.sourcing.broadcast_blocklist,
+                    max_creator_followers=self.cfg.sourcing.max_creator_followers,
+                )
+                sourcing_rights_ok = risk.approved
+                findings.append(
+                    CouncilAuditFinding(
+                        scope="gate:sourcing_rights_guard",
+                        passed=sourcing_rights_ok,
+                        detail=(
+                            f"저작권·메가크리에이터·방송중계 방화벽: category={risk.rights_category}, "
+                            f"level={risk.level}, approved={risk.approved}"
+                            + (f" ({'; '.join(risk.reasons[:2])})" if not risk.approved else "")
+                        ),
                     )
                 )
 
@@ -454,11 +508,11 @@ class CouncilAuditor:
         # 4e) Dedicated 3-Surface Japanese Native Proofreader Gate (mandatory for Japanese episodes)
         jp_native_qa_ok = True
         detected_lang = self.cfg.planning.default_language
-        if ep_json_path.exists():
+        if live_plan is not None:
             from shorts_v2.harness.korean_lint import detect_plan_language
 
             detected_lang = detect_plan_language(
-                EpisodePlan.model_validate_json(ep_json_path.read_text(encoding="utf-8")),
+                live_plan,
                 default_language=self.cfg.planning.default_language,
             )
         if detected_lang == "ja":
@@ -468,6 +522,8 @@ class CouncilAuditor:
             if jp_qa_path.exists():
                 jp_rep = JapaneseNativeQaReport.model_validate_json(jp_qa_path.read_text(encoding="utf-8"))
                 mode_ok = (not strict_jev) or (jp_rep.evaluation_mode == "jev_live")
+                asr_ok = (not strict_jev) or jp_rep.asr_verified
+                screen_ok = (not strict_jev) or jp_rep.screen_verified
                 sha_ok = (
                     (not live_mp4_sha256)
                     or (not jp_rep.final_mp4_sha256)
@@ -479,6 +535,8 @@ class CouncilAuditor:
                     and len(jp_rep.deterministic_lint_issues) == 0
                     and sha_ok
                     and mode_ok
+                    and asr_ok
+                    and screen_ok
                 )
                 findings.append(
                     CouncilAuditFinding(
@@ -486,7 +544,8 @@ class CouncilAuditor:
                         passed=jp_native_qa_ok,
                         detail=(
                             f"일본어 3중 원어민 검수(대본·내레이션·화면): {jp_rep.jp_native_qa_95_score}점 / "
-                            f"'{jp_rep.verdict}' (ASR={jp_rep.asr_verified}, 화면={jp_rep.screen_verified}, "
+                            f"'{jp_rep.verdict}' (ASR={jp_rep.asr_verified}/ok={asr_ok}, "
+                            f"화면={jp_rep.screen_verified}/ok={screen_ok}, "
                             f"SHA일치={sha_ok}, mode={jp_rep.evaluation_mode})"
                         ),
                     )
@@ -508,7 +567,8 @@ class CouncilAuditor:
         gate_map: dict[str, bool] = {
             "risk_guard": div_pass.get("01_sourcing_radar", False)
             and div_pass.get("02_beat_forensics", False)
-            and source_gate_ok,
+            and source_gate_ok
+            and sourcing_rights_ok,
             "gate_1a_hook": hook_ok,
             "gate_1b_script": script_ok and korean_lint_ok,
             "ypp_auditor": ypp_ok,

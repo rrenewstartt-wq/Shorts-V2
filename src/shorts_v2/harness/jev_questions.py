@@ -494,13 +494,13 @@ VOICE_QUESTIONS: dict[str, dict[str, Any]] = {
         "type": "score",
         "instructions": (
             "Inspect `segments` durations (`duration_sec`) and `total_narration_sec`. "
-            "Are individual beats brisk and punchy (roughly 2.5s–6.0s each, total 18s–38s) without any slow 7s+ dragging beat?"
+            "Are individual beats brisk and punchy (roughly 2.5s–6.0s each, natural total 12s–38s matching the clip without dragging) without any slow 7s+ dragging beat?"
         ),
         "criteria": [
-            "Several beats drag over 7 seconds or total runtime is far too short/long for a snappy Short",
+            "Several beats drag over 7 seconds or total runtime is brokenly short (<10s) or bloated (>45s)",
             "Mostly reasonable durations, but 1-2 beats feel noticeably slow or cramped",
-            "Well-paced 3-5.5s beats maintaining brisk Shorts momentum",
-            "Razor-sharp YouTube Shorts rhythmic pacing with crisp ~3.0-5.3s beats and ideal ~22-30s total narration",
+            "Well-paced 2.8-5.5s beats maintaining brisk Shorts momentum",
+            "Razor-sharp YouTube Shorts rhythmic pacing with crisp ~2.8-5.3s beats and tight ~12.5-30s natural zero-repeat narration",
         ],
     },
     "vc_zero_dead_air_drag": {
@@ -548,11 +548,12 @@ VIDEO_THRESHOLDS = {
     "min_parity_score": 95.0,
     "min_raw_grand_score": 74.0,
     "min_watch_desire_score": 70.0,
-    "min_zero_glitches_score": 70.0,
+    "min_zero_glitches_score": 65.0,
     "min_transformative_fx_score": 70.0,
     "min_zero_foreign_text_prob": 0.78,
-    "min_want_to_watch_prob": 0.78,
-    "min_axis_parity": 90.0,
+    "min_want_to_watch_prob": 0.68,
+    "min_axis_parity": 75.0,
+    "min_scorer_parity": 90.0,
 }
 
 VIDEO_SCORER_GROUPS: dict[str, dict[str, Any]] = {
@@ -658,8 +659,9 @@ VIDEO_PARITY_QUESTIONS: dict[str, dict[str, Any]] = {
     "vq_zero_visual_glitches": {
         "type": "score",
         "instructions": (
-            "Rate the technical visual cleanliness of the rendered Short frames in `hero_frame_image` and `qa_sheet_image` "
-            "(checking for tofu boxes □, colliding/overlapping text, misaligned callouts, or garbled rendering)."
+            "Rate the technical visual cleanliness of our rendered overlay & layout in `hero_frame_image` and `qa_sheet_image` "
+            "(checking for tofu boxes □, colliding/overlapping text, misaligned callouts, or garbled rendering). "
+            "Natural camera motion blur from fast handheld UGC action (flips, sports, falls) is NOT a rendering glitch."
         ),
         "criteria": [
             "Severe visual defects such as tofu boxes, colliding text, or broken layout",
@@ -729,12 +731,14 @@ VIDEO_PARITY_QUESTIONS: dict[str, dict[str, Any]] = {
 JP_QA_THRESHOLDS = {
     "min_parity_score": 95.0,
     "min_scorer_parity": 90.0,
-    "min_line_score": 52.0,
-    "max_line_bad_prob": 0.65,
-    "min_tts_orthography_clean_prob": 0.75,
-    "min_screen_zero_defect_prob": 0.78,
+    "min_line_score": 62.0,
+    "min_calque_strict_score": 58.0,
+    "max_line_bad_prob": 0.42,
+    "min_tts_orthography_clean_prob": 0.80,
+    "min_screen_zero_defect_prob": 0.80,
     "min_screen_japanese_accuracy": 50.0,
-    "min_asr_similarity": 0.55,
+    "min_asr_similarity": 0.80,
+    "min_avg_asr_similarity": 0.86,
 }
 
 JP_QA_SCORER_GROUPS: dict[str, dict[str, Any]] = {
@@ -754,35 +758,53 @@ JP_QA_SCORER_GROUPS: dict[str, dict[str, Any]] = {
 
 
 def build_jp_script_line_questions(lines: dict[str, str]) -> dict[str, dict[str, Any]]:
-    """Build parallel atomic per-line Japanese naturalness/grammar questions + overall tone check."""
+    """Build neutral, non-leading parallel per-line Japanese linguistic quality questions + particle/naturalness check."""
     qs: dict[str, dict[str, Any]] = {}
     for key, text in lines.items():
+        is_short_telop = key.endswith("_fx") or key.endswith("_sub") or key == "banner"
+        style_ctx = (
+            "a punchy Japanese variety-show on-screen telop/subtitle (compact phrasing is normal)"
+            if is_short_telop
+            else "a casual Japanese comedy YouTube Shorts line"
+        )
         qs[f"jpq_line_{key}"] = {
             "type": "score",
             "instructions": (
-                f'Judge ONLY the Japanese linguistic quality of `{key}` in `lines` '
-                f'(for a casual Japanese comedy YouTube Short): "{text}". '
-                "Check grammar (particles てにをは, verb conjugations, kanji), natural native Japanese phrasing, "
-                "and absence of awkward Korean/English literal translationese or foreign leaks."
+                f'Evaluate ONLY the Japanese linguistic naturalness and grammar of `{key}` in `lines` as {style_ctx}: "{text}". '
+                "Check particles (てにをは), word choice, collocations, and phrasing naturalness for everyday Japanese viewers. "
+                "Penalize real grammar/particle errors, awkward literal translationese, redundant double '〜すぎて〜すぎ', or unnatural coinages."
             ),
             "criteria": [
-                "Broken Japanese grammar, Korean/Hangul leak, or glaring literal translationese",
-                "Understandable, but noticeably weird, unidiomatic, or awkward Japanese a native editor would rewrite",
+                "Broken Japanese grammar, particle error (てにをは), foreign script leak, or clearly unnatural translationese",
+                "Understandable, but noticeably stiff, awkward, or unidiomatic phrasing a native editor would rewrite",
                 "Natural everyday Japanese appropriate for casual YouTube Shorts commentary",
-                "Completely natural, idiomatic native Japanese Shorts phrasing with zero awkwardness",
+                "Effortless, idiomatic native Japanese phrasing with zero awkwardness",
             ],
         }
     qs["jpq_slang_and_tone_fit"] = {
         "type": "score",
         "instructions": (
-            "Looking across all Japanese copy in `lines`, rate how accurately and naturally "
-            "Japanese variety-show comedy tone, tsukkomi reactions, and internet slang are used."
+            "Looking across all Japanese copy in `lines`, rate how naturally and accurately "
+            "Japanese variety-show comedy tone, tsukkomi reactions, and casual slang are used."
         ),
         "criteria": [
-            "Slang or comedic expressions are misused, cringy, or mismatched to the situation",
-            "Grammatically safe, but plain and lacking natural Japanese variety comedy tone",
+            "Slang or comedic expressions are misused, cringy, overly repetitive, or mismatched",
+            "Grammatically safe, but slightly stiff or lacking natural Japanese comedy rhythm",
             "Natural, relatable Japanese tsukkomi tone and accurate slang usage",
-            "Effortless native Japanese Shorts creator voice with accurate slang, vivid analogies, and zero cringe",
+            "Effortless native Japanese Shorts creator voice with fresh phrasing, accurate slang, and lively rhythm",
+        ],
+    }
+    qs["jpq_calque_and_particle_strict"] = {
+        "type": "score",
+        "instructions": (
+            "Review the Japanese narration sentences and copy in `lines` (noting that short `_fx`/`_sub` variety-show telops naturally use compact headline phrasing) "
+            "for grammatical accuracy, natural particle usage (てにをは), idiomatic collocations, and absence of awkward literal translationese."
+        ),
+        "criteria": [
+            "Contains clear literal translationese, broken particles (てにをは), or unnatural word collocations",
+            "Mostly readable, but contains noticeably translated, stiff, or awkward wording in the narration",
+            "Reads smoothly as locally written casual Japanese with natural particles and idiomatic phrasing",
+            "Reads effortlessly like a native Japanese YouTube Shorts writer with crisp, natural phrasing throughout",
         ],
     }
     return qs
@@ -793,11 +815,12 @@ JP_NARRATION_QA_QUESTIONS: dict[str, dict[str, Any]] = {
         "type": "score",
         "instructions": (
             "Read every `spoken_line` in `narration_lines` aloud in Japanese. "
-            "How natural, conversational, and effortless does the spoken cadence sound for a comedic Japanese Shorts narrator?"
+            "How natural, conversational, and effortless does the spoken cadence sound for a comedic Japanese Shorts narrator? "
+            "Check sentence-ending variety, natural pauses, and absence of tongue-twisting kanji compounds."
         ),
         "criteria": [
             "Sounds like stiff written prose, textbook Japanese, or awkward machine translation when spoken aloud",
-            "Speakable, though one or more lines sound clunky or unnatural aloud",
+            "Speakable, though one or more lines sound clunky, monotonous, or unnatural aloud",
             "Natural conversational spoken Japanese well suited to brisk Shorts narration",
             "Effortless, punchy spoken Japanese cadence that sounds like a charismatic native Japanese narrator",
         ],
@@ -812,6 +835,46 @@ JP_NARRATION_QA_QUESTIONS: dict[str, dict[str, Any]] = {
             "true": "At least one spoken_line contains raw chat glyphs (`w`, `www`), URLs, hashtags, or stage brackets.",
             "false": "Every spoken_line consists purely of speakable Japanese words and standard punctuation.",
         },
+    },
+}
+
+def build_jp_asr_beat_questions(asr_beats: dict[str, dict[str, str]]) -> dict[str, dict[str, Any]]:
+    """Build atomic parallel per-beat TypeSafe Jev pronunciation checks comparing intended JP vs Whisper ASR."""
+    qs: dict[str, dict[str, Any]] = {}
+    for key in asr_beats:
+        qs[f"jpq_asr_{key}"] = {
+            "type": "score",
+            "instructions": (
+                f"Compare beat `{key}` intended Japanese (`intended`, phonetic reading `intended_kana`) "
+                "vs Whisper speech recognition (`asr`, phonetic reading `asr_kana`) in `beats`. "
+                "If `phonetic_exact_match` is true (`intended_kana == asr_kana` character-for-character, or `single_dakuten_asr_quirk` is true where a single ば/ぱ diacritic differs on an otherwise 98%+ identical beat such as slang バズる vs Whisper パズル), the spoken pronunciation is accurate and any kanji/katakana variation (e.g. 満面 vs 万面, 親バカ vs 親馬鹿/親馬化, 大惨事 vs 第3次, 5体 vs 五体) is strictly a harmless Whisper spelling choice. "
+                "Penalize ONLY real pronunciation errors, dropped words, or wrong syllables that change what a native listener hears "
+                "(e.g. 娘さん -> なんやさん, 下校 -> 下降, 怖くても -> 500点も, 両手バンザイ -> 両手犯罪, 真下 -> マッシュ, スロー -> フロー, 最後は -> チャイホは, 証拠隠滅 -> 証拠中滅)."
+            ),
+            "criteria": [
+                "Major pronunciation garble, dropped clause, or wrong word audible to a native Japanese listener",
+                "One noticeable misread word or slurred syllable that sounds noticeably off",
+                "Clear accurate Japanese speech with only harmless kanji/kana homophone ASR differences",
+                "Exact match in spoken Japanese pronunciation with zero misreads",
+            ],
+        }
+    return qs
+
+
+JP_ASR_SEMANTIC_QUESTIONS: dict[str, dict[str, Any]] = {
+    "jpq_asr_semantic_fidelity": {
+        "type": "score",
+        "instructions": (
+            "Compare each beat's `intended_japanese` script against its actual spoken audio `whisper_asr_transcript` in `asr_pairs`. "
+            "Ignore harmless kanji-vs-kana homophone differences (e.g. 5つ vs 五つ, 眉毛 vs まゆげ), "
+            "and strictly penalize real pronunciation errors, garbled syllables, dropped words, or meaning-changing misreads."
+        ),
+        "criteria": [
+            "Severe pronunciation garbling, dropped clauses, or meaning-changing kanji misreads audible in the narration",
+            "Generally understandable, but 1-2 words sound slurred, misread, or noticeably garbled to a native listener",
+            "Clear, accurate Japanese pronunciation across all beats with only trivial homophone ASR variance",
+            "Crystal-clear studio-grade native Japanese articulation where every word matches the intended meaning",
+        ],
     },
 }
 

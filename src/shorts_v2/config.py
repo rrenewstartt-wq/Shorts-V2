@@ -44,6 +44,11 @@ class SourcingConfig(BaseModel):
             "WatchPeopleDieInside",
             "instant_regret",
             "Whatcouldgowrong",
+            "CasualUK",
+            "BakaNewsJP",
+            "eu_nvr",
+            "memesmexico",
+            "australia",
         ]
     )
     sort: Literal["hot", "top", "rising", "new"] = "top"
@@ -55,6 +60,11 @@ class SourcingConfig(BaseModel):
     max_duration_sec: float = 55.0
     require_audio: bool = False
     allow_nsfw: bool = False
+    global_communities_enabled: bool = True
+    max_creator_followers: int = 100_000
+    max_platform_share: float = 0.35
+    max_region_share: float = 0.45
+    max_consecutive_same_platform: int = 2
     agency_blocklist: list[str] = Field(
         default_factory=lambda: [
             "viralhog",
@@ -63,6 +73,7 @@ class SourcingConfig(BaseModel):
             "newsflare",
             "storyful",
             "collab",
+            "collabdrm",
             "ladbible",
             "unilad",
             "failarmy",
@@ -72,8 +83,11 @@ class SourcingConfig(BaseModel):
             "afv",
             "bviral",
             "wooglobe",
+            "jellysmack",
         ]
     )
+    mega_creator_blocklist: list[str] = Field(default_factory=list)
+    broadcast_blocklist: list[str] = Field(default_factory=list)
 
 
 class PlanningConfig(BaseModel):
@@ -81,8 +95,8 @@ class PlanningConfig(BaseModel):
     model: str = "gpt-4o-mini"
     base_url: str = "https://api.openai.com/v1"
     keyframes_count: int = 8
-    target_min_duration_sec: float = 20.0
-    target_max_duration_sec: float = 52.0
+    target_min_duration_sec: float = 13.0
+    target_max_duration_sec: float = 45.0
     default_language: str = "ko"
 
 
@@ -161,6 +175,8 @@ class RenderConfig(BaseModel):
     video_eq_filter: str = ""
     act2_zoom_factor: float = 1.24
     cold_open_climax_sec: float = 0.0
+    enable_dynamic_subtitles: bool = True
+    bgm_sidechain_ducking: bool = True
 
 
 class AppConfig(BaseModel):

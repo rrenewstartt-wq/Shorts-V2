@@ -47,6 +47,16 @@ class RiskAssessment(BaseModel):
     approved: bool = True
     reasons: list[str] = Field(default_factory=list)
     matched_agencies: list[str] = Field(default_factory=list)
+    matched_mega_creators: list[str] = Field(default_factory=list)
+    matched_broadcasters: list[str] = Field(default_factory=list)
+    rights_category: Literal[
+        "ordinary_ugc",
+        "unverified_external",
+        "mega_creator",
+        "licensing_agency",
+        "broadcast_sports_news",
+        "nsfw_or_unsafe",
+    ] = "ordinary_ugc"
     permission_message_en: str = ""
 
 
@@ -83,6 +93,18 @@ class RedditCandidate(BaseModel):
     risk: RiskAssessment = Field(default_factory=RiskAssessment)
     local_video_path: str | None = None
     platform: str = "Reddit"
+    source_region: str = "global"
+    source_community: str = ""
+    creator_tier: Literal[
+        "ordinary_ugc",
+        "micro_creator",
+        "mega_influencer",
+        "celebrity",
+        "mcn_studio",
+        "broadcast",
+        "unknown",
+    ] = "unknown"
+    creator_followers: int | None = None
     fetched_at: str = Field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat()
     )
@@ -136,7 +158,12 @@ class Beat(BaseModel):
     source_end: float = Field(..., gt=0.0)
     speed: float = Field(default=1.0, ge=0.4, le=2.5)
     narration_text: str = ""
+    tts_reading_override: str | None = Field(
+        default=None,
+        description="Optional phonetic reading sent strictly to TTS (e.g. kana hints for VoxCPM2) while keeping natural kanji in narration_text.",
+    )
     subtitle_text: str = ""
+    subtitle_chunks: list[str] = Field(default_factory=list)
     voice_style: str = ""
     keep_source_audio: bool = False
     sfx: SfxCue = SfxCue.NONE

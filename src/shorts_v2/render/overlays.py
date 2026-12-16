@@ -13,8 +13,14 @@ from shorts_v2.render.theme import ShortsTheme, parse_hex_rgba
 from shorts_v2.utils.text import wrap_korean_lines
 
 
+def _sanitize_overlay_text(text: str) -> str:
+    """Strip non-BMP emoji glyphs (U+10000+) that NotoSansCJK renders as missing-glyph tofu boxes (☒)."""
+    return "".join(ch for ch in text if ord(ch) < 0x10000 and ch != "\ufe0f")
+
+
 def _measure_text(draw: ImageDraw.ImageDraw, text: str, font, stroke_width: int = 0) -> tuple[int, int]:
-    bbox = draw.textbbox((0, 0), text, font=font, stroke_width=stroke_width)
+    clean = _sanitize_overlay_text(text)
+    bbox = draw.textbbox((0, 0), clean, font=font, stroke_width=stroke_width)
     return (bbox[2] - bbox[0], bbox[3] - bbox[1])
 
 
@@ -49,6 +55,7 @@ def _draw_stroked_text_with_shadow(
     shadow_blur: int = 8,
 ) -> None:
     """Render high-contrast broadcast Korean text with crisp outline and soft drop shadow."""
+    text = _sanitize_overlay_text(text)
     shadow_layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
     s_draw = ImageDraw.Draw(shadow_layer)
     sx = xy[0] + shadow_offset[0]
@@ -390,8 +397,13 @@ def _draw_reaction_badge(canvas: Image.Image, fx: VisualEffect, theme: ShortsThe
     canvas.alpha_composite(rotated, (px, py))
 
 
-def _draw_subtitle(canvas: Image.Image, beat: Beat, theme: ShortsTheme) -> None:
-    text = (beat.subtitle_text or "").strip()
+def _draw_subtitle(
+    canvas: Image.Image,
+    beat: Beat,
+    theme: ShortsTheme,
+    subtitle_override: str | None = None,
+) -> None:
+    text = (subtitle_override if subtitle_override is not None else beat.subtitle_text or "").strip()
     if not text:
         return
 
@@ -496,29 +508,32 @@ def render_beat_overlay_png(
     beat: Beat,
     theme: ShortsTheme,
     include_freeze_fx: bool = False,
+    subtitle_override: str | None = None,
+    include_effects: bool = True,
 ) -> Path:
-    """Render a full 1080x1920 RGBA overlay PNG for a beat (live or freeze-frame phase)."""
+    """Render a full 1080x1920 RGBA overlay PNG for a beat or timed subtitle chunk."""
     canvas = Image.new("RGBA", (theme.width, theme.height), (0, 0, 0, 0))
 
     # 1) Visual effects inside the video stage (drawn underneath banners & captions)
-    for fx in beat.effects:
-        if fx.type == EffectType.FREEZE_FRAME and include_freeze_fx:
-            _draw_freeze_vignette(canvas, fx, theme)
-        elif fx.type == EffectType.CALLOUT_CIRCLE:
-            _draw_callout_circle(canvas, fx, theme)
-        elif fx.type == EffectType.CALLOUT_ARROW:
-            _draw_callout_arrow(canvas, fx, theme)
-        elif fx.type == EffectType.THOUGHT_BUBBLE:
-            _draw_thought_bubble(canvas, fx, theme)
-        elif fx.type == EffectType.REACTION_BADGE:
-            _draw_reaction_badge(canvas, fx, theme)
+    if include_effects:
+        for fx in beat.effects:
+            if fx.type == EffectType.FREEZE_FRAME and include_freeze_fx:
+                _draw_freeze_vignette(canvas, fx, theme)
+            elif fx.type == EffectType.CALLOUT_CIRCLE:
+                _draw_callout_circle(canvas, fx, theme)
+            elif fx.type == EffectType.CALLOUT_ARROW:
+                _draw_callout_arrow(canvas, fx, theme)
+            elif fx.type == EffectType.THOUGHT_BUBBLE:
+                _draw_thought_bubble(canvas, fx, theme)
+            elif fx.type == EffectType.REACTION_BADGE:
+                _draw_reaction_badge(canvas, fx, theme)
 
     # 2) Top 2-line hook bar & bottom attribution bar
     _draw_top_hook_banner(canvas, banner, theme)
     _draw_bottom_credit_bar(canvas, credit, theme)
 
-    # 3) Speaker-colored lower-middle Korean caption
-    _draw_subtitle(canvas, beat, theme)
+    # 3) Speaker-colored lower-middle caption (supports per-chunk dynamic rapid-fire text)
+    _draw_subtitle(canvas, beat, theme, subtitle_override=subtitle_override)
 
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)

@@ -11,13 +11,33 @@ channel:
   drive_root_folder_name: "허니잼유머(일본)"
   drive_root_folder_id: "1hOUNwnLzAZjdQ2ucXp15ruBKWPCHSFeQ"
 
+sourcing:
+  global_communities_enabled: true
+  max_creator_followers: 100000
+  max_platform_share: 0.35
+  max_region_share: 0.45
+  max_consecutive_same_platform: 2
+  subreddits:
+    - Unexpected
+    - ContagiousLaughter
+    - AnimalsBeingDerps
+    - MadeMeSmile
+    - CasualUK
+    - de
+    - france
+    - BakaNewsJP
+    - eu_nvr
+    - memesmexico
+    - australia
+    - Philippines
+
 planning:
   provider: "openai_compatible"
   model: "gpt-4o-mini"
   base_url: "https://api.openai.com/v1"
   keyframes_count: 8
-  target_min_duration_sec: 20.0
-  target_max_duration_sec: 52.0
+  target_min_duration_sec: 13.0
+  target_max_duration_sec: 45.0
   default_language: "ja"
 
 ypp:
@@ -77,11 +97,13 @@ render:
     cta: "#FFB703"
   video_eq_filter: "hqdn3d=1.2:1.2:2.5:2.5,cas=0.55,eq=contrast=1.07:saturation=1.12:brightness=0.015"
   act2_zoom_factor: 1.18
-  cold_open_climax_sec: 1.0
+  cold_open_climax_sec: 0.0
   source_audio_duck_db: -18.0
   source_audio_normal_db: -6.0
-  bgm_volume_db: -22.0
+  bgm_volume_db: -23.0
   sfx_volume_db: -9.0
   enable_procedural_sfx: true
-  bgm_path: null
+  enable_dynamic_subtitles: true
+  bgm_sidechain_ducking: true
+  bgm_path: "assets/bgm/variety_jp_pop.wav"
   custom_font_path: "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"

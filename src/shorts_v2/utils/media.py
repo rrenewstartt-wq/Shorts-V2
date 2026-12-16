@@ -220,6 +220,7 @@ def extract_hero_frame(
     output_image: str | Path,
     timestamp_sec: float | None = None,
     width: int = 540,
+    candidate_timestamps: list[float] | None = None,
 ) -> Path:
     """Extract a crisp, sharp full-detail frame (540x960) for multimodal typography & glitch inspection."""
     import numpy as np
@@ -231,10 +232,15 @@ def extract_hero_frame(
 
     if timestamp_sec is not None:
         candidates = [timestamp_sec]
+    elif candidate_timestamps:
+        candidates = [
+            round(min(dur - 0.3, max(0.5, float(t))), 2)
+            for t in candidate_timestamps
+        ]
     else:
         candidates = [
-            round(min(dur - 0.3, max(1.2, dur * frac)), 2)
-            for frac in (0.12, 0.42, 0.62)
+            round(min(dur - 0.3, max(0.7, dur * frac)), 2)
+            for frac in (0.14, 0.22, 0.34, 0.48, 0.58, 0.67, 0.84)
         ]
 
     best_img: Image.Image | None = None
@@ -260,9 +266,9 @@ def extract_hero_frame(
                 with Image.open(tmp_path) as im:
                     rgb = im.convert("RGB")
                     arr = np.asarray(rgb.convert("L"), dtype=np.float32)
-                    # Simple gradient-energy sharpness inside the video stage (rows 20%..75%)
-                    h = arr.shape[0]
-                    roi = arr[int(h * 0.22) : int(h * 0.72), :]
+                    # Center-subject gradient-energy sharpness inside the video stage
+                    h, w = arr.shape
+                    roi = arr[int(h * 0.30) : int(h * 0.68), int(w * 0.15) : int(w * 0.85)]
                     gx = np.diff(roi, axis=1)
                     gy = np.diff(roi, axis=0)
                     sharp = float(np.mean(gx ** 2) + np.mean(gy ** 2))

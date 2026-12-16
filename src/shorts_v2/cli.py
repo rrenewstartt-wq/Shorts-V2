@@ -976,7 +976,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_hjp.add_argument("episode_dir")
     p_hjp.add_argument("--offline-eval", action="store_true", help="Run explicit dry-run heuristic evaluator")
     p_hjp.add_argument("--no-asr", action="store_true", help="Skip Whisper Japanese audio ASR transcription")
-    p_hjp.add_argument("--asr-model", default="openai/whisper-small", help="HuggingFace Whisper model for Japanese ASR")
+    p_hjp.add_argument("--asr-model", default="faster-whisper/medium", help="Whisper ASR model (`faster-whisper/medium` or HF model ID)")
     p_hjp.set_defaults(func=_cmd_harness_jp_qa)
 
     p_hqa = h_sub.add_parser("watch-qa", help="Record independent 08_independent_qa watch-and-listen signoff")

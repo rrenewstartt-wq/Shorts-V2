@@ -150,8 +150,9 @@ class StudioHarness:
         if apply_winner_to_plan and report.passed_95:
             plan.top_banner.line1 = report.winner_line1
             plan.top_banner.line2 = report.winner_line2
-            if plan.beats:
-                plan.beats[0].narration_text = report.winner_opening_hook
+            if plan.beats and report.winner_opening_hook.strip():
+                if not plan.beats[0].narration_text.strip() or len(report.winner_opening_hook.strip()) <= 60:
+                    plan.beats[0].narration_text = report.winner_opening_hook
             (ep_dir / "episode.json").write_text(plan.model_dump_json(indent=2), encoding="utf-8")
 
         if report.passed_95:
@@ -246,7 +247,7 @@ class StudioHarness:
         episode_dir: Path,
         offline_eval: bool = False,
         verify_audio_asr: bool = True,
-        asr_model: str = "openai/whisper-small",
+        asr_model: str = "faster-whisper/medium",
     ):
         from shorts_v2.harness.japanese_qa import evaluate_japanese_native_qa
 
