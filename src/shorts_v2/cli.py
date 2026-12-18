@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -804,6 +805,352 @@ def _cmd_harness_full_demo(args: argparse.Namespace) -> int:
     return 0 if council_rep.ship_ready else 2
 
 
+def _cmd_youtube_status(args: argparse.Namespace) -> int:
+    from shorts_v2.youtube.drive_queue import discover_drive_queue
+    from shorts_v2.youtube.ledger import compute_next_publish_slots, load_ledger
+    from shorts_v2.youtube.oauth import (
+        fetch_authenticated_channel,
+        get_channel_credential_status,
+        get_channel_refresh_token,
+        get_oauth_client_credentials,
+        refresh_access_token,
+    )
+
+    cfg = load_config(args.config)
+    ledger_path = cfg.workspace_dir / "youtube_upload_ledger.json"
+    if not args.skip_drive:
+        from shorts_v2.youtube.ledger import pull_ledger_from_drive
+
+        ledger = pull_ledger_from_drive(ledger_path, cfg.youtube.kr_drive_root_folder_id)
+    else:
+        ledger = load_ledger(ledger_path)
+
+    cred_table = Table(title="YouTube Dual-Channel OAuth Status (허니잼유머 KR / ハニ笑 JP)")
+    cred_table.add_column("Channel")
+    cred_table.add_column("Client ID/Secret")
+    cred_table.add_column("Refresh Token Env")
+    cred_table.add_column("Ready")
+    cred_table.add_column("Verified Channel")
+
+    for ch in ("kr", "jp"):
+        env_ovr = cfg.youtube.refresh_token_env_kr if ch == "kr" else cfg.youtube.refresh_token_env_jp
+        st = get_channel_credential_status(ch, env_var_override=env_ovr)
+        verified_str = "-"
+        if args.verify_channels and st.ready:
+            try:
+                cid, csec = get_oauth_client_credentials()
+                rtok = get_channel_refresh_token(ch, env_var_override=env_ovr)
+                atok = refresh_access_token(rtok, cid, csec)
+                ach = fetch_authenticated_channel(atok)
+                verified_str = f"{ach.title} ({ach.channel_id})"
+            except Exception as exc:
+                verified_str = f"[red]ERR: {exc}[/red]"
+        cred_table.add_row(
+            f"{ch.upper()} ({'허니잼유머' if ch == 'kr' else 'ハニ笑'})",
+            "OK" if (st.client_id_set and st.client_secret_set) else "MISSING",
+            f"{st.refresh_token_env} ({'SET' if st.refresh_token_set else 'MISSING'})",
+            "[green]READY[/green]" if st.ready else "[yellow]NEEDS_TOKEN[/yellow]",
+            verified_str,
+        )
+    console.print(cred_table)
+
+    next_slots = compute_next_publish_slots(
+        ledger,
+        count=4,
+        publish_time=cfg.youtube.default_publish_time,
+        tz_name=cfg.youtube.default_timezone,
+    )
+    console.print(
+        f"[bold]Ledger:[/bold] {len(ledger.records)} uploaded ({ledger_path})\n"
+        f"[bold]Next Slots ({cfg.youtube.default_publish_time} KST/JST):[/bold] {', '.join(next_slots)}"
+    )
+
+    if not args.skip_drive:
+        pairs = discover_drive_queue(
+            kr_root_folder_id=cfg.youtube.kr_drive_root_folder_id,
+            jp_root_folder_id=cfg.youtube.jp_drive_root_folder_id,
+            ledger=ledger,
+        )
+        q_table = Table(title=f"Google Drive Paired Queue ({len(pairs)} episodes)")
+        q_table.add_column("EP", justify="right")
+        q_table.add_column("KR (`허니잼유머`)")
+        q_table.add_column("JP (`ハニ笑`)")
+        q_table.add_column("Status")
+        for pair in pairs:
+            kr_str = pair.kr.episode_id if pair.kr else "[red]MISSING[/red]"
+            jp_str = pair.jp.episode_id if pair.jp else "[red]MISSING[/red]"
+            kr_up = bool(pair.kr and pair.kr.already_uploaded)
+            jp_up = bool(pair.jp and pair.jp.already_uploaded)
+            if kr_up and jp_up:
+                st_str = "[green]UPLOADED[/green]"
+            elif kr_up and pair.jp and not jp_up:
+                st_str = "[magenta]KR_DONE · JP_PENDING[/magenta]"
+            elif jp_up and pair.kr and not kr_up:
+                st_str = "[magenta]JP_DONE · KR_PENDING[/magenta]"
+            elif pair.is_complete_pair:
+                st_str = "[cyan]READY_PAIR[/cyan]"
+            else:
+                st_str = "[yellow]PARTIAL[/yellow]"
+            q_table.add_row(pair.ep_code, kr_str, jp_str, st_str)
+        console.print(q_table)
+    return 0
+
+
+def _cmd_youtube_auth_url(args: argparse.Namespace) -> int:
+    from shorts_v2.youtube.oauth import build_oauth_authorize_url, get_oauth_client_credentials
+
+    client_id, _ = get_oauth_client_credentials()
+    url = build_oauth_authorize_url(
+        client_id=client_id,
+        redirect_uri=args.redirect_uri,
+        state=f"shorts_v2_{args.channel}",
+    )
+    if args.out:
+        out_p = Path(args.out).resolve()
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(url + "\n", encoding="utf-8")
+        console.print(f"[green]OAuth 승인 URL을 파일에 저장했습니다 -> {out_p}[/green]")
+        return 0
+    console.print(
+        Panel(
+            "보안 정책상 client_id가 포함된 전체 URL은 `--out <path>` 파일 저장 또는 로컬 실행 시 확인하세요.\n"
+            f"대상 채널: [bold]{args.channel.upper()}[/bold] | Redirect URI: `{args.redirect_uri}`\n"
+            "권한 범위: `youtube.upload`, `youtube.force-ssl`, `youtube.readonly`",
+            title="YouTube OAuth 2.0 Authorization Ready",
+        )
+    )
+    return 0
+
+
+def _cmd_youtube_exchange_code(args: argparse.Namespace) -> int:
+    from shorts_v2.youtube.oauth import (
+        CHANNEL_REFRESH_ENV_MAP,
+        exchange_auth_code,
+        fetch_authenticated_channel,
+        get_oauth_client_credentials,
+    )
+
+    client_id, client_secret = get_oauth_client_credentials()
+    tokens = exchange_auth_code(
+        code_or_url=args.code,
+        client_id=client_id,
+        client_secret=client_secret,
+        redirect_uri=args.redirect_uri,
+    )
+    ach = fetch_authenticated_channel(tokens["access_token"])
+    env_var = CHANNEL_REFRESH_ENV_MAP[args.channel]
+    has_rt = bool(tokens.get("refresh_token"))
+    if args.out_env_file and has_rt:
+        out_p = Path(args.out_env_file).resolve()
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        with out_p.open("a", encoding="utf-8") as fh:
+            fh.write(f"{env_var}={tokens['refresh_token']}\n")
+        os.chmod(out_p, 0o600)
+    console.print(
+        Panel(
+            f"Authenticated Channel: [bold green]{ach.title}[/bold green] (`{ach.channel_id}`)\n"
+            f"Refresh Token Issued: [bold]{has_rt}[/bold]\n"
+            f"Target Secret Env Var: `{env_var}`",
+            title=f"YouTube OAuth Exchange Complete ({args.channel.upper()})",
+        )
+    )
+    return 0 if has_rt else 2
+
+
+def _cmd_youtube_upload(args: argparse.Namespace) -> int:
+    from shorts_v2.youtube.metadata import extract_upload_package
+    from shorts_v2.youtube.uploader import YouTubeResumableUploader
+
+    cfg = load_config(args.config)
+    ep_dir = Path(args.episode_dir).resolve()
+    pkg = extract_upload_package(ep_dir, channel=args.channel, cfg=cfg)
+    uploader = YouTubeResumableUploader(cfg)
+    res = uploader.upload_episode(
+        pkg=pkg,
+        privacy_status=args.privacy,
+        publish_at=args.publish_at,
+        dry_run=bool(args.dry_run),
+        post_comment=not bool(args.no_comment),
+        force_reupload=bool(args.force_reupload),
+        sync_drive_ledger=bool(args.sync_drive_ledger),
+    )
+    color = "green" if res.status in ("uploaded", "dry_run_ready") else "yellow"
+    console.print(
+        Panel(
+            f"Status: [{color}]{res.status}[/{color}] (dry_run={res.dry_run})\n"
+            f"Episode: `{res.episode_id}` | Channel: `{res.channel.upper()}`\n"
+            f"Title: {res.title}\n"
+            f"MP4: {res.mp4_path} ({res.mp4_size_mb} MB, sha256={res.mp4_sha256[:16]}...)\n"
+            f"Privacy: {res.privacy_status} | publishAt: {res.publish_at or 'immediate'}\n"
+            f"Comment: {res.comment_status} | URL: {res.youtube_url or '(dry-run)'}\n"
+            + (f"Warnings: {'; '.join(res.warnings)}" if res.warnings else ""),
+            title=f"YouTube Shorts Upload — {res.channel.upper()}",
+        )
+    )
+    return 0
+
+
+def _cmd_youtube_schedule_batch(args: argparse.Namespace) -> int:
+    from shorts_v2.youtube.drive_queue import discover_drive_queue, stage_drive_episode
+    from shorts_v2.youtube.ledger import (
+        compute_next_publish_slots,
+        load_ledger,
+        pull_ledger_from_drive,
+    )
+    from shorts_v2.youtube.metadata import extract_upload_package
+    from shorts_v2.youtube.uploader import YouTubeResumableUploader
+
+    cfg = load_config(args.config)
+    channels = tuple(c.strip().lower() for c in args.channels.split(",") if c.strip() in ("kr", "jp"))
+    if not channels:
+        raise ValueError("`--channels`에는 `kr`, `jp` 또는 `kr,jp`를 지정해야 합니다.")
+
+    ledger_path = cfg.workspace_dir / "youtube_upload_ledger.json"
+    if args.from_drive or args.sync_drive_ledger:
+        ledger = pull_ledger_from_drive(ledger_path, cfg.youtube.kr_drive_root_folder_id)
+    else:
+        ledger = load_ledger(ledger_path)
+    uploader = YouTubeResumableUploader(cfg)
+
+    wanted_ep_nums: set[int] | None = None
+    if args.episodes:
+        wanted_ep_nums = set()
+        for tok in args.episodes.split(","):
+            digits = "".join(ch for ch in tok if ch.isdigit())
+            if digits:
+                wanted_ep_nums.add(int(digits))
+
+    targets: list[tuple[int, str, dict[str, tuple[Path, str]]]] = []
+    if args.from_drive:
+        pairs = discover_drive_queue(
+            kr_root_folder_id=cfg.youtube.kr_drive_root_folder_id,
+            jp_root_folder_id=cfg.youtube.jp_drive_root_folder_id,
+            ledger=ledger,
+        )
+        staging_root = cfg.workspace_dir / "youtube_staging"
+        local_eps = cfg.workspace_dir / "episodes"
+        for pair in pairs:
+            if wanted_ep_nums is not None and pair.episode_num not in wanted_ep_nums:
+                continue
+            if wanted_ep_nums is None and not pair.has_pending:
+                continue
+            ch_map: dict[str, tuple[Path, str]] = {}
+            if "kr" in channels and pair.kr and (not pair.kr.already_uploaded or args.force_reupload):
+                ch_map["kr"] = (stage_drive_episode(pair.kr, staging_root, local_eps), pair.kr.folder_id)
+            if "jp" in channels and pair.jp and (not pair.jp.already_uploaded or args.force_reupload):
+                ch_map["jp"] = (stage_drive_episode(pair.jp, staging_root, local_eps), pair.jp.folder_id)
+            if ch_map:
+                targets.append((pair.episode_num, pair.ep_code, ch_map))
+    else:
+        local_eps = cfg.workspace_dir / "episodes"
+        by_num: dict[int, dict[str, tuple[Path, str]]] = {}
+        for d in sorted(local_eps.iterdir()) if local_eps.exists() else []:
+            if not d.is_dir() or not list(d.glob("*_short.mp4")):
+                continue
+            import re as _re
+
+            m = _re.match(r"^ep(\d+)(_jp)?_", d.name, flags=_re.IGNORECASE)
+            if not m:
+                continue
+            ep_num = int(m.group(1))
+            ch_key = "jp" if m.group(2) else "kr"
+            if ch_key not in channels:
+                continue
+            if wanted_ep_nums is not None and ep_num not in wanted_ep_nums:
+                continue
+            by_num.setdefault(ep_num, {})[ch_key] = (d.resolve(), "")
+        for ep_num in sorted(by_num):
+            targets.append((ep_num, f"EP{ep_num:02d}", by_num[ep_num]))
+
+    if args.next and args.next > 0:
+        targets = targets[: args.next]
+
+    if not targets:
+        console.print("[yellow]스케줄 대상 에피소드가 없습니다.[/yellow]")
+        return 0
+
+    slots = compute_next_publish_slots(
+        ledger=ledger,
+        count=len(targets),
+        start_date=args.start_date,
+        publish_time=args.time or cfg.youtube.default_publish_time,
+        tz_name=args.tz or cfg.youtube.default_timezone,
+        channels=channels,  # type: ignore[arg-type]
+    )
+
+    table = Table(
+        title=f"YouTube Paired Auto-Schedule Batch ({'DRY-RUN' if args.dry_run else 'LIVE'} · {len(targets)} slots)"
+    )
+    table.add_column("EP", justify="right")
+    table.add_column("Channel")
+    table.add_column("publishAt (KST/JST)")
+    table.add_column("Status")
+    table.add_column("Title")
+    table.add_column("Size / Comment")
+
+    receipts: list[dict] = []
+    for (ep_num, ep_code, ch_map), publish_at in zip(targets, slots, strict=True):
+        for ch_key in ("kr", "jp"):
+            if ch_key not in ch_map:
+                continue
+            ep_dir, drive_fid = ch_map[ch_key]
+            ch_cfg = load_config(
+                cfg.project_root / "config" / ("jp.yaml" if ch_key == "jp" else "default.yaml")
+            )
+            pkg = extract_upload_package(ep_dir, channel=ch_key, cfg=ch_cfg)  # type: ignore[arg-type]
+            res = uploader.upload_episode(
+                pkg=pkg,
+                privacy_status="private",
+                publish_at=publish_at,
+                dry_run=bool(args.dry_run),
+                post_comment=not bool(args.no_comment),
+                force_reupload=bool(args.force_reupload),
+                drive_folder_id=drive_fid,
+                sync_drive_ledger=bool(args.sync_drive_ledger),
+            )
+            receipts.append(res.model_dump())
+            table.add_row(
+                ep_code,
+                ch_key.upper(),
+                res.publish_at or "-",
+                res.status,
+                res.title[:40] + ("…" if len(res.title) > 40 else ""),
+                f"{res.mp4_size_mb}MB | {res.comment_status}",
+            )
+
+    console.print(table)
+    out_path = cfg.workspace_dir / (
+        "youtube_batch_dry_run_latest.json" if args.dry_run else "youtube_batch_upload_latest.json"
+    )
+    out_path.write_text(json.dumps(receipts, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    console.print(f"Batch receipt -> {out_path}")
+    return 0
+
+
+def _cmd_youtube_post_comments(args: argparse.Namespace) -> int:
+    from shorts_v2.youtube.uploader import YouTubeResumableUploader
+
+    cfg = load_config(args.config)
+    uploader = YouTubeResumableUploader(cfg)
+    results = uploader.post_pending_comments(
+        channel=args.channel,
+        dry_run=bool(args.dry_run),
+        sync_drive_ledger=bool(args.sync_drive_ledger),
+    )
+    if not results:
+        console.print("[green]대기 중인 예약 공개 후 고정 댓글 작업이 없습니다.[/green]")
+        return 0
+    table = Table(title=f"Pending Pinned Comments ({'DRY-RUN' if args.dry_run else 'LIVE'})")
+    table.add_column("Episode")
+    table.add_column("Channel")
+    table.add_column("Video ID")
+    table.add_column("Status")
+    for r in results:
+        table.add_row(r["episode_id"], r["channel"].upper(), r["video_id"], r["status"])
+    console.print(table)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="shorts-v2",
@@ -1004,6 +1351,72 @@ def build_parser() -> argparse.ArgumentParser:
     p_hdemo = h_sub.add_parser("full-demo", help="Run full 9-division / 5-council studio harness demo end-to-end")
     p_hdemo.add_argument("--offline-eval", action="store_true", default=True)
     p_hdemo.set_defaults(func=_cmd_harness_full_demo)
+
+    # youtube — Dual-Channel (KR + JP) YouTube Data API v3 Auto-Uploader & Scheduler
+    p_yt = sub.add_parser(
+        "youtube",
+        help="Dual-channel KR/JP YouTube Shorts auto-upload, OAuth 2.0 auth, Drive queue & 19:00 KST/JST scheduling",
+    )
+    yt_sub = p_yt.add_subparsers(dest="youtube_command", required=True)
+
+    p_yt_stat = yt_sub.add_parser("status", help="Show KR/JP OAuth readiness, Drive paired queue, and next 19:00 slots")
+    p_yt_stat.add_argument("--skip-drive", action="store_true", help="Skip Google Drive folder scan")
+    p_yt_stat.add_argument("--verify-channels", action="store_true", help="Call YouTube channels.list to verify channel IDs")
+    p_yt_stat.set_defaults(func=_cmd_youtube_status)
+
+    p_yt_auth = yt_sub.add_parser("auth-url", help="Generate Google OAuth 2.0 consent URL for KR or JP channel")
+    p_yt_auth.add_argument("--channel", choices=["kr", "jp"], required=True)
+    p_yt_auth.add_argument("--redirect-uri", default="http://localhost")
+    p_yt_auth.add_argument("--out", default=None, help="Write authorization URL to a local file instead of stdout")
+    p_yt_auth.set_defaults(func=_cmd_youtube_auth_url)
+
+    p_yt_ex = yt_sub.add_parser("exchange-code", help="Exchange OAuth authorization code/URL for a channel refresh token")
+    p_yt_ex.add_argument("--channel", choices=["kr", "jp"], required=True)
+    p_yt_ex.add_argument("--code", required=True, help="Authorization code or full redirected callback URL")
+    p_yt_ex.add_argument("--redirect-uri", default="http://localhost")
+    p_yt_ex.add_argument("--out-env-file", default=None, help="Optional chmod-600 file path to save the refresh token")
+    p_yt_ex.set_defaults(func=_cmd_youtube_exchange_code)
+
+    p_yt_up = yt_sub.add_parser("upload", help="Upload a single Short to KR or JP YouTube channel")
+    p_yt_up.add_argument("episode_dir", help="Local episode directory containing *_short.mp4 and metadata")
+    p_yt_up.add_argument("--channel", choices=["kr", "jp"], required=True)
+    p_yt_up.add_argument("--privacy", choices=["private", "unlisted", "public"], default="private")
+    p_yt_up.add_argument("--publish-at", default=None, help="Scheduled RFC 3339 timestamp (e.g. 2026-12-18T19:00:00+09:00)")
+    p_yt_up.add_argument("--dry-run", action="store_true", help="Validate payload, MP4, ledger, and schedule without uploading")
+    p_yt_up.add_argument("--no-comment", action="store_true", help="Skip auto-posting/queueing pinned comment")
+    p_yt_up.add_argument("--force-reupload", action="store_true", help="Override duplicate episode/SHA-256 guard")
+    p_yt_up.add_argument("--sync-drive-ledger", action="store_true", help="Backup youtube_upload_ledger.json to Drive")
+    p_yt_up.set_defaults(func=_cmd_youtube_upload)
+
+    p_yt_batch = yt_sub.add_parser(
+        "schedule-batch",
+        help="Schedule paired KR+JP daily 19:00 KST/JST uploads from local workspace or Google Drive",
+    )
+    p_yt_batch.add_argument("--episodes", default=None, help="Comma-separated episode numbers/IDs (e.g. ep22,ep23,ep24)")
+    p_yt_batch.add_argument("--next", type=int, default=0, help="Limit to next N pending episode pairs")
+    p_yt_batch.add_argument("--channels", default="kr,jp", help="Target channels: kr, jp, or kr,jp (default)")
+    p_yt_batch.add_argument("--start-date", default=None, help="First schedule date YYYY-MM-DD (default: next available)")
+    p_yt_batch.add_argument(
+        "--time",
+        default=None,
+        help="Daily publish time(s) HH:MM or comma-separated HH:MM,HH:MM (default: config 07:30,19:00)",
+    )
+    p_yt_batch.add_argument("--tz", default="Asia/Seoul", help="IANA timezone (default: Asia/Seoul; KST==JST +09:00)")
+    p_yt_batch.add_argument("--from-drive", action="store_true", help="Discover and stage episodes directly from Google Drive")
+    p_yt_batch.add_argument("--dry-run", action="store_true", help="Preview full batch schedule without uploading")
+    p_yt_batch.add_argument("--no-comment", action="store_true", help="Skip queueing pinned comments")
+    p_yt_batch.add_argument("--force-reupload", action="store_true", help="Override duplicate ledger check")
+    p_yt_batch.add_argument("--sync-drive-ledger", action="store_true", help="Pull & backup ledger to Drive")
+    p_yt_batch.set_defaults(func=_cmd_youtube_schedule_batch)
+
+    p_yt_cmt = yt_sub.add_parser(
+        "post-pending-comments",
+        help="Post queued pinned comments for scheduled Shorts once their publishAt time has passed",
+    )
+    p_yt_cmt.add_argument("--channel", choices=["kr", "jp"], default=None)
+    p_yt_cmt.add_argument("--dry-run", action="store_true")
+    p_yt_cmt.add_argument("--sync-drive-ledger", action="store_true", help="Pull & backup ledger to Drive")
+    p_yt_cmt.set_defaults(func=_cmd_youtube_post_comments)
 
     return parser
 

@@ -805,7 +805,7 @@ def evaluate_hook_gate_1a(
     ref_baseline = round(sum(ref_raws) / len(ref_raws), 2) if ref_raws else 80.0
     h2h_avg = round(sum(h2h_wins) / len(h2h_wins), 2) if h2h_wins else 80.0
     base_parity = _parity_score(winner["raw_score"], ref_baseline)
-    hook_95 = round(min(100.0, 0.72 * base_parity + 0.28 * min(100.0, h2h_avg * 1.15)), 2)
+    hook_95 = round(min(100.0, 0.72 * base_parity + 0.28 * min(100.0, h2h_avg * 1.35)), 2)
 
     verdict = "보고 싶다" if winner["want_to_watch_prob"] >= HOOK_THRESHOLDS["min_want_to_watch_prob"] else "보기 싫다"
     failures: list[str] = []
@@ -1133,6 +1133,9 @@ def evaluate_voice_gate_1c(
         text = str(seg.get("text", "")).strip()
         if not text and idx <= len(plan.beats):
             text = plan.beats[idx - 1].narration_text.strip()
+        tts_override = str(seg.get("tts_input_text", "")).strip()
+        if not tts_override and idx <= len(plan.beats):
+            tts_override = (plan.beats[idx - 1].tts_reading_override or "").strip()
         char_len = len(re.sub(r"\s+", "", text))
         cps = round(char_len / max(0.25, dur), 2) if dur > 0 else 0.0
         max_beat_dur = max(max_beat_dur, dur)
@@ -1172,7 +1175,8 @@ def evaluate_voice_gate_1c(
                 "duration_sec": round(dur, 3),
                 "chars": char_len,
                 "chars_per_sec": cps,
-                "style_prompt": str(seg.get("style_prompt", "")),
+                "style_prompt": str(seg.get("style_prompt") or seg.get("style") or ""),
+                "tts_reading_override_applied": bool(tts_override and tts_override != text),
                 "text": text,
             }
         )

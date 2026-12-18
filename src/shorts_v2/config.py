@@ -179,6 +179,21 @@ class RenderConfig(BaseModel):
     bgm_sidechain_ducking: bool = True
 
 
+class YouTubeUploadConfig(BaseModel):
+    default_privacy: Literal["private", "unlisted", "public"] = "private"
+    default_publish_time: str = "07:30,19:00"
+    default_timezone: str = "Asia/Seoul"
+    category_id: str = "23"
+    made_for_kids: bool = False
+    post_comment_default: bool = True
+    kr_channel_id: str = ""
+    jp_channel_id: str = ""
+    refresh_token_env_kr: str = "YOUTUBE_KR_REFRESH_TOKEN"
+    refresh_token_env_jp: str = "YOUTUBE_JP_REFRESH_TOKEN"
+    kr_drive_root_folder_id: str = "1HgK5g0Qylm37Zoqeve09dgKQwZYMWDJe"
+    jp_drive_root_folder_id: str = "1hOUNwnLzAZjdQ2ucXp15ruBKWPCHSFeQ"
+
+
 class AppConfig(BaseModel):
     project_root: Path = Field(default_factory=lambda: Path.cwd())
     workspace_dir: Path = Field(default_factory=lambda: Path.cwd() / "workspace")
@@ -190,6 +205,7 @@ class AppConfig(BaseModel):
     ypp: YppConfig = Field(default_factory=YppConfig)
     voice: VoiceConfig = Field(default_factory=VoiceConfig)
     render: RenderConfig = Field(default_factory=RenderConfig)
+    youtube: YouTubeUploadConfig = Field(default_factory=YouTubeUploadConfig)
 
 
 def find_project_root(start: Path | None = None) -> Path:
@@ -247,5 +263,10 @@ def load_config(config_path: str | Path | None = None) -> AppConfig:
         cfg.voice.server_url = os.environ["VOXCPM2_SERVER_URL"]
     if os.getenv("VOXCPM2_API_TOKEN"):
         cfg.voice.api_token = os.environ["VOXCPM2_API_TOKEN"]
+
+    if os.getenv("YOUTUBE_KR_CHANNEL_ID"):
+        cfg.youtube.kr_channel_id = os.environ["YOUTUBE_KR_CHANNEL_ID"]
+    if os.getenv("YOUTUBE_JP_CHANNEL_ID"):
+        cfg.youtube.jp_channel_id = os.environ["YOUTUBE_JP_CHANNEL_ID"]
 
     return cfg

@@ -144,3 +144,17 @@ render:
   bgm_sidechain_ducking: true
   bgm_path: "assets/bgm/comedy_kr_bounce.wav"
   custom_font_path: null
+
+youtube:
+  default_privacy: "private"
+  default_publish_time: "07:30,19:00"
+  default_timezone: "Asia/Seoul"
+  category_id: "23"
+  made_for_kids: false
+  post_comment_default: true
+  kr_channel_id: "UCg63k4tBVcbt4a4BoOxmoGQ"
+  jp_channel_id: "UCLHCbYQufHce5PSB6EPtKPw"
+  refresh_token_env_kr: "YOUTUBE_KR_REFRESH_TOKEN"
+  refresh_token_env_jp: "YOUTUBE_JP_REFRESH_TOKEN"
+  kr_drive_root_folder_id: "1HgK5g0Qylm37Zoqeve09dgKQwZYMWDJe"
+  jp_drive_root_folder_id: "1hOUNwnLzAZjdQ2ucXp15ruBKWPCHSFeQ"
