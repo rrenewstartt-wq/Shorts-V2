@@ -34,7 +34,7 @@ YOUTUBE_RESUMABLE_UPLOAD_URL = (
     "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status"
 )
 YOUTUBE_COMMENT_THREADS_URL = "https://www.googleapis.com/youtube/v3/commentThreads?part=snippet"
-YOUTUBE_VIDEOS_STATUS_URL = "https://www.googleapis.com/youtube/v3/videos?part=status"
+YOUTUBE_VIDEOS_STATUS_URL = "https://www.googleapis.com/youtube/v3/videos"
 
 DEFAULT_CHUNK_BYTES = 8 * 1024 * 1024  # 8 MiB (multiple of 256 KiB required by YouTube API)
 PrivacyStatus = Literal["private", "unlisted", "public"]
@@ -395,7 +395,7 @@ class YouTubeResumableUploader:
             resp = client.get(
                 YOUTUBE_VIDEOS_STATUS_URL,
                 headers=headers,
-                params={"id": video_id},
+                params={"part": "status", "id": video_id},
             )
         if resp.status_code >= 400:
             return False
