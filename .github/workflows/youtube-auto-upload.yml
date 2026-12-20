@@ -1,0 +1,94 @@
+name: Daily YouTube Shorts Auto-Upload (KR + JP)
+
+on:
+  schedule:
+    # Daily 17:30 KST/JST (08:30 UTC) — 30 min after YouTube's daily quota reset (00:00 PT = 17:00 KST)
+    # Schedules next 2 KR (허니잼유머) + 2 JP (ハニ笑) Shorts at 07:30 & 19:00 (+09:00)
+    - cron: "30 8 * * *"
+    # Daily 07:35 KST/JST (22:35 UTC) — posts queued pinned comments 5 min after 07:30 release
+    - cron: "35 22 * * *"
+    # Daily 19:05 KST/JST (10:05 UTC) — posts queued pinned comments 5 min after 19:00 release
+    - cron: "5 10 * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Run mode (upload = 2 KR + 2 JP scheduled; comments = post due comments; dry-run = safe preview; status = check channels & queue)"
+        required: true
+        default: "dry-run"
+        type: choice
+        options:
+          - dry-run
+          - status
+          - upload
+          - comments
+
+concurrency:
+  group: youtube-auto-upload
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  run-youtube-automation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SHORTS_V2_DRIVE_BACKEND: api
+      YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+      YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+      YOUTUBE_KR_REFRESH_TOKEN: ${{ secrets.YOUTUBE_KR_REFRESH_TOKEN }}
+      YOUTUBE_JP_REFRESH_TOKEN: ${{ secrets.YOUTUBE_JP_REFRESH_TOKEN }}
+      GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+      GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+      GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+    steps:
+      - name: Checkout Shorts-V2
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install Shorts-V2 CLI
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+
+      - name: Verify required GitHub Secrets are configured
+        run: |
+          missing=""
+          for var in YOUTUBE_CLIENT_ID YOUTUBE_CLIENT_SECRET YOUTUBE_KR_REFRESH_TOKEN YOUTUBE_JP_REFRESH_TOKEN GDRIVE_REFRESH_TOKEN; do
+            if [ -z "${!var:-}" ]; then
+              missing="$missing $var"
+            fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing required GitHub Actions secrets:$missing"
+            echo "Add these secrets in Repository Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          echo "All 5 required OAuth secrets are present."
+
+      - name: Determine automation mode
+        id: pick_mode
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "mode=${{ inputs.mode }}" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event.schedule }}" = "30 8 * * *" ]; then
+            echo "mode=upload" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=comments" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Execute Shorts-V2 YouTube Automation (${{ steps.pick_mode.outputs.mode }})
+        run: |
+          MODE="${{ steps.pick_mode.outputs.mode }}"
+          echo "Running youtube_daily_run.sh in mode: $MODE"
+          bash scripts/youtube_daily_run.sh "$MODE"
+          if [ "$MODE" = "upload" ]; then
+            # Also sweep any previously due pinned comments right after upload
+            bash scripts/youtube_daily_run.sh comments || true
+          fi

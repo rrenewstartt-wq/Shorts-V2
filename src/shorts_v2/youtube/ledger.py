@@ -115,6 +115,15 @@ def save_ledger(ledger: YouTubeUploadLedger, ledger_path: Path) -> Path:
 
 
 def _find_drive_ledger_file_id(parent_folder_id: str, filename: str) -> str:
+    from shorts_v2.youtube.drive_api import GoogleDriveApiClient, should_use_drive_rest_api
+
+    if should_use_drive_rest_api():
+        client = GoogleDriveApiClient()
+        for entry in client.list_folder(parent_folder_id):
+            if isinstance(entry, dict) and str(entry.get("name", "")).strip() == filename:
+                return str(entry.get("id", "")).strip()
+        return ""
+
     ls_proc = subprocess.run(
         ["gdrive", "readonly", "ls", parent_folder_id, "--json"],
         capture_output=True,
@@ -154,15 +163,24 @@ def pull_ledger_from_drive(
         return local_ledger
 
     tmp_path = ledger_path.with_suffix(".drive_tmp.json")
-    dl = subprocess.run(
-        ["gdrive", "readonly", "download", file_id, "-o", str(tmp_path)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if dl.returncode != 0 or not tmp_path.exists():
-        tmp_path.unlink(missing_ok=True)
-        return local_ledger
+    from shorts_v2.youtube.drive_api import GoogleDriveApiClient, should_use_drive_rest_api
+
+    if should_use_drive_rest_api():
+        try:
+            GoogleDriveApiClient().download_file(file_id, tmp_path)
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            return local_ledger
+    else:
+        dl = subprocess.run(
+            ["gdrive", "readonly", "download", file_id, "-o", str(tmp_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if dl.returncode != 0 or not tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+            return local_ledger
 
     try:
         remote_ledger = load_ledger(tmp_path)
@@ -190,7 +208,7 @@ def sync_ledger_to_drive(
     ledger_path: Path,
     parent_folder_id: str,
 ) -> str:
-    """Persist ledger in place on Google Drive (zero duplicates via gdrive mutate update)."""
+    """Persist ledger in place on Google Drive (zero duplicates via API PATCH or gdrive mutate update)."""
     save_ledger(ledger, ledger_path)
     if not parent_folder_id.strip():
         return ledger.drive_ledger_file_id
@@ -198,6 +216,21 @@ def sync_ledger_to_drive(
     file_id = ledger.drive_ledger_file_id.strip() or _find_drive_ledger_file_id(
         parent_folder_id.strip(), ledger_path.name
     )
+
+    from shorts_v2.youtube.drive_api import GoogleDriveApiClient, should_use_drive_rest_api
+
+    if should_use_drive_rest_api():
+        client = GoogleDriveApiClient()
+        if file_id:
+            updated_id = client.update_file(file_id, ledger_path)
+            ledger.drive_ledger_file_id = updated_id or file_id
+            save_ledger(ledger, ledger_path)
+            return ledger.drive_ledger_file_id
+        new_id = client.upload_file(ledger_path, parent_folder_id.strip())
+        if new_id:
+            ledger.drive_ledger_file_id = new_id
+            save_ledger(ledger, ledger_path)
+        return ledger.drive_ledger_file_id
 
     if file_id:
         upd = subprocess.run(

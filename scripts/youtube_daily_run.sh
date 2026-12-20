@@ -23,11 +23,16 @@ case "$MODE" in
   comments)
     shorts-v2 youtube post-pending-comments --sync-drive-ledger
     ;;
+  dry-run)
+    shorts-v2 youtube status --verify-channels
+    shorts-v2 youtube schedule-batch --channels kr --from-drive --next 2 --time 07:30,19:00 --tz Asia/Seoul --dry-run
+    shorts-v2 youtube schedule-batch --channels jp --from-drive --next 2 --time 07:30,19:00 --tz Asia/Tokyo --dry-run
+    ;;
   status)
     shorts-v2 youtube status --verify-channels
     ;;
   *)
-    echo "Usage: $0 {upload|comments|status}" >&2
+    echo "Usage: $0 {upload|comments|dry-run|status}" >&2
     exit 2
     ;;
 esac

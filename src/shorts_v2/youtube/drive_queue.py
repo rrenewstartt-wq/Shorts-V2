@@ -111,9 +111,16 @@ def parse_drive_ls_folders(stdout: str, channel: ChannelKey) -> list[DriveQueueI
 
 
 def list_drive_channel_folders(root_folder_id: str, channel: ChannelKey) -> list[DriveQueueItem]:
-    """Run `gdrive readonly ls <root_folder_id> --json` and return sorted episode folders."""
+    """List sorted episode folders via Google Drive REST API (in CI) or `gdrive readonly ls --json`."""
     if not root_folder_id.strip():
         return []
+    from shorts_v2.youtube.drive_api import GoogleDriveApiClient, should_use_drive_rest_api
+
+    if should_use_drive_rest_api():
+        client = GoogleDriveApiClient()
+        entries = client.list_folder(root_folder_id.strip())
+        return parse_drive_ls_folders(json.dumps(entries, ensure_ascii=False), channel=channel)
+
     proc = subprocess.run(
         ["gdrive", "readonly", "ls", root_folder_id.strip(), "--json"],
         capture_output=True,
@@ -180,14 +187,23 @@ def stage_drive_episode(
     ):
         return dest_dir
 
-    ls_proc = subprocess.run(
-        ["gdrive", "readonly", "ls", item.folder_id, "--json"],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
+    from shorts_v2.youtube.drive_api import GoogleDriveApiClient, should_use_drive_rest_api
+
+    use_api = should_use_drive_rest_api()
+    api_client = GoogleDriveApiClient() if use_api else None
+
+    if api_client is not None:
+        entries = api_client.list_folder(item.folder_id)
+    else:
+        ls_proc = subprocess.run(
+            ["gdrive", "readonly", "ls", item.folder_id, "--json"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        entries = json.loads(ls_proc.stdout or "[]")
+
     wanted_targets: list[tuple[str, str]] = []
-    entries = json.loads(ls_proc.stdout or "[]")
     for entry in entries:
         if not isinstance(entry, dict):
             continue
@@ -207,10 +223,13 @@ def stage_drive_episode(
         out_path = dest_dir / fname
         if out_path.exists() and out_path.stat().st_size > 0:
             continue
-        subprocess.run(
-            ["gdrive", "readonly", "download", fid, "-o", str(out_path)],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
+        if api_client is not None:
+            api_client.download_file(fid, out_path)
+        else:
+            subprocess.run(
+                ["gdrive", "readonly", "download", fid, "-o", str(out_path)],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
     return dest_dir

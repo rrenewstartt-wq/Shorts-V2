@@ -280,3 +280,54 @@ def test_multi_slot_twice_daily_scheduler_and_json_drive_parser() -> None:
     assert parsed[0].episode_num == 14
     assert parsed[0].episode_id == "ep14_jp_fermented_sauce_volcano"
 
+
+def test_drive_rest_api_dual_backend_for_github_actions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from shorts_v2.youtube.drive_api import GoogleDriveApiClient, should_use_drive_rest_api
+    from shorts_v2.youtube.drive_queue import list_drive_channel_folders
+    from shorts_v2.youtube.ledger import pull_ledger_from_drive, sync_ledger_to_drive
+
+    monkeypatch.setenv("SHORTS_V2_DRIVE_BACKEND", "api")
+    monkeypatch.setenv("YOUTUBE_CLIENT_ID", "cid-test")
+    monkeypatch.setenv("YOUTUBE_CLIENT_SECRET", "csec-test")
+    monkeypatch.setenv("GDRIVE_REFRESH_TOKEN", "gdrive-rt-test")
+    assert should_use_drive_rest_api() is True
+
+    fake_files = [
+        {
+            "id": "1FolderEp20KR",
+            "name": "Shorts-V2_ep20_river_bike_dive",
+            "mimeType": "application/vnd.google-apps.folder",
+        },
+        {
+            "id": "1LedgerFileId",
+            "name": "youtube_upload_ledger.json",
+            "mimeType": "application/json",
+        },
+    ]
+
+    with (
+        patch.object(GoogleDriveApiClient, "list_folder", return_value=fake_files),
+        patch.object(GoogleDriveApiClient, "update_file", return_value="1LedgerFileId") as mock_upd,
+    ):
+        folders = list_drive_channel_folders("1RootKr", channel="kr")
+        assert len(folders) == 1
+        assert folders[0].episode_num == 20
+        assert folders[0].episode_id == "ep20_river_bike_dive"
+
+        ledger_path = tmp_path / "youtube_upload_ledger.json"
+        ledger = YouTubeUploadLedger()
+        fid = sync_ledger_to_drive(ledger, ledger_path, "1RootKr")
+        assert fid == "1LedgerFileId"
+        mock_upd.assert_called_once()
+
+        def _fake_dl(_fid: str, out_p: Path) -> Path:
+            out_p.write_text(ledger_path.read_text(encoding="utf-8"), encoding="utf-8")
+            return out_p
+
+        with patch.object(GoogleDriveApiClient, "download_file", side_effect=_fake_dl):
+            pulled = pull_ledger_from_drive(ledger_path, "1RootKr")
+            assert pulled.drive_ledger_file_id == "1LedgerFileId"
+
+
