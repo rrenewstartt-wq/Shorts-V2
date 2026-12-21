@@ -1,0 +1,109 @@
+name: Auto-Produce & Schedule New Shorts (EP25+ KR + JP)
+
+on:
+  schedule:
+    # Daily Pair #1 at 11:00 KST/JST (02:00 UTC) — produces 1 KR + 1 JP pair & schedules at next 07:30/19:00 slot
+    - cron: "0 2 * * *"
+    # Daily Pair #2 at 15:00 KST/JST (06:00 UTC) — produces 2nd KR + JP pair if scheduled buffer < max_buffer_days
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+    inputs:
+      count:
+        description: "Number of paired KR+JP episodes to produce (1 = 1 KR + 1 JP = 2 Shorts)"
+        required: true
+        default: "1"
+        type: choice
+        options:
+          - "1"
+          - "2"
+      max_buffer_days:
+        description: "Skip auto-production when both KR & JP already have >= N days scheduled ahead (0 = force)"
+        required: true
+        default: "5"
+        type: string
+      dry_run:
+        description: "Run safe dry-run (no real YouTube upload / no Drive publish)"
+        required: true
+        default: true
+        type: boolean
+
+concurrency:
+  group: shorts-v2-auto-produce
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  auto-produce-and-schedule:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      SHORTS_V2_DRIVE_BACKEND: api
+      YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+      YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+      YOUTUBE_KR_REFRESH_TOKEN: ${{ secrets.YOUTUBE_KR_REFRESH_TOKEN }}
+      YOUTUBE_JP_REFRESH_TOKEN: ${{ secrets.YOUTUBE_JP_REFRESH_TOKEN }}
+      GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+      GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+      GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+      LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+      LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+      LLM_MODEL: ${{ secrets.LLM_MODEL }}
+      TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
+      HF_HOME: /home/runner/.cache/huggingface
+    steps:
+      - name: Checkout Shorts-V2
+        uses: actions/checkout@v4
+
+      - name: Verify required GitHub Secrets
+        run: |
+          missing=""
+          for var in YOUTUBE_CLIENT_ID YOUTUBE_CLIENT_SECRET YOUTUBE_KR_REFRESH_TOKEN YOUTUBE_JP_REFRESH_TOKEN GDRIVE_REFRESH_TOKEN LLM_API_KEY; do
+            if [ -z "${!var:-}" ]; then
+              missing="$missing $var"
+            fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing required GitHub Actions secrets:$missing"
+            echo "Add these secrets in Repository Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          echo "All 6 required secrets (YouTube x4 + GDrive + LLM_API_KEY) are present."
+
+      - name: Install system media & CJK font dependencies (ffmpeg + Noto Sans CJK)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-cjk libsndfile1
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Cache HuggingFace VoxCPM2 & Whisper models
+        uses: actions/cache@v4
+        with:
+          path: /home/runner/.cache/huggingface
+          key: hf-voxcpm2-whisper-v1
+
+      - name: Install CPU-only PyTorch & Shorts-V2 with VoxCPM2
+        run: |
+          python -m pip install --upgrade pip
+          pip install --no-cache-dir torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+          pip install --no-cache-dir -e ".[voxcpm]"
+
+      - name: Run Autonomous Paired KR+JP Production & YouTube Scheduling
+        run: |
+          COUNT="1"
+          MAX_BUF="5.0"
+          EXTRA=""
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            COUNT="${{ inputs.count }}"
+            MAX_BUF="${{ inputs.max_buffer_days }}"
+            if [ "${{ inputs.dry_run }}" = "true" ]; then
+              EXTRA="--dry-run"
+            fi
+          fi
+          bash scripts/auto_produce_daily.sh "$COUNT" "$MAX_BUF" "$EXTRA"

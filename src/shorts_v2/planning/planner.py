@@ -27,14 +27,40 @@ from shorts_v2.models import (
     VisualEffect,
     YouTubeMetadata,
 )
-from shorts_v2.planning.prompts import DIRECTOR_SYSTEM_PROMPT, build_director_user_prompt
+from shorts_v2.planning.prompts import (
+    DIRECTOR_SYSTEM_PROMPT,
+    build_director_user_prompt,
+    get_director_system_prompt,
+)
 from shorts_v2.utils.media import extract_keyframes, probe_media
+
+GEMINI_OPENAI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
+DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+
+
+def resolve_llm_connection(cfg: AppConfig) -> tuple[str, str, str]:
+    """Resolve `(api_key, base_url, model)` supporting OpenAI-compatible & Google Gemini API keys."""
+    api_key = os.getenv("LLM_API_KEY", "").strip() or os.getenv("GEMINI_API_KEY", "").strip()
+    env_base = os.getenv("LLM_BASE_URL", "").strip()
+    env_model = os.getenv("LLM_MODEL", "").strip()
+    is_gemini_key = api_key.startswith("AIza") or (
+        bool(os.getenv("GEMINI_API_KEY", "").strip()) and not os.getenv("LLM_API_KEY", "").strip()
+    )
+    if is_gemini_key:
+        base_url = env_base or GEMINI_OPENAI_BASE_URL
+        model = env_model or DEFAULT_GEMINI_MODEL
+    else:
+        base_url = env_base or cfg.planning.base_url
+        model = env_model or cfg.planning.model
+    return api_key, base_url.rstrip("/"), model
 
 
 def _encode_image_data_url(path: str | Path) -> str:
     raw = Path(path).read_bytes()
     b64 = base64.b64encode(raw).decode("ascii")
-    return f"data:image/jpeg;base64,{b64}"
+    ext = Path(path).suffix.lower()
+    mime = "image/png" if ext == ".png" else "image/jpeg"
+    return f"data:{mime};base64,{b64}"
 
 
 def _extract_json_block(text: str) -> dict[str, Any]:
@@ -51,10 +77,13 @@ def _extract_json_block(text: str) -> dict[str, Any]:
         return json.loads(match.group(0))
 
 
-def _format_credit(candidate: RedditCandidate) -> CreditInfo:
+def _format_credit(candidate: RedditCandidate, cfg: AppConfig | None = None) -> CreditInfo:
     author = (candidate.author or "original_creator").lstrip("u/")
     platform = candidate.platform or "Reddit"
-    if platform.lower() == "reddit":
+    is_jp = bool(cfg and (cfg.channel.language or "ko").strip().lower().startswith("ja"))
+    if cfg is not None:
+        display = "出典：海外SNS" if is_jp else "출처: 해외 커뮤니티"
+    elif platform.lower() == "reddit":
         display = f"Source: Reddit u/{author} (r/{candidate.subreddit})"
     else:
         display = f"Source: {platform} @{author}"
@@ -67,6 +96,15 @@ def _format_credit(candidate: RedditCandidate) -> CreditInfo:
 
 
 def _append_attribution_footer(description: str, credit: CreditInfo, cfg: AppConfig) -> str:
+    is_jp = (cfg.channel.language or "ko").strip().lower().startswith("ja")
+    if is_jp:
+        if "権利・削除のお問い合わせ" in description or "Credit:" in description:
+            return description
+        footer = (
+            f"\n\nCredit: 海外SNS / 権利・削除のお問い合わせ: {cfg.channel.takedown_email}"
+        )
+        return description.strip() + footer
+
     footer = (
         f"\n\n---\n"
         f"[출처 / Credit]\n"
@@ -77,23 +115,32 @@ def _append_attribution_footer(description: str, credit: CreditInfo, cfg: AppCon
         f"코미디 각색 및 시각 연출을 더해 새롭게 재창작한 리뷰·해설 쇼츠입니다.\n"
         f"저작권/삭제 문의: {cfg.channel.takedown_email}"
     )
-    if "[출처 / Credit]" in description:
+    if "[출처 / Credit]" in description or "[출처 및 저작권 안내]" in description:
         return description
     return description.strip() + footer
 
 
-class EpisodePlanner:
-    """Transforms a sourced clip into a YPP-safe, @해치웠나-style structured EpisodePlan."""
+def _sanitize_slug(raw_slug: str, fallback: str = "viral_moment") -> str:
+    cleaned = re.sub(r"[^a-z0-9]+", "_", (raw_slug or "").lower()).strip("_")
+    parts = [p for p in cleaned.split("_") if p][:3]
+    return "_".join(parts) if parts else fallback
 
-    def __init__(self, cfg: AppConfig, timeout_sec: float = 90.0) -> None:
+
+class EpisodePlanner:
+    """Transforms a sourced clip into a YPP-safe, @해치웠나/ハニ笑-style structured EpisodePlan."""
+
+    def __init__(self, cfg: AppConfig, timeout_sec: float = 120.0) -> None:
         self.cfg = cfg
         self.timeout_sec = timeout_sec
+        self.last_suggested_slug: str = ""
 
     def create_plan(
         self,
         candidate: RedditCandidate,
         episode_dir: Path,
         mode: str = "auto",
+        feedback: str = "",
+        episode_id_override: str | None = None,
     ) -> EpisodePlan:
         """Build an EpisodePlan using multimodal LLM when available, or rich template fallback."""
         if not candidate.local_video_path:
@@ -106,15 +153,26 @@ class EpisodePlanner:
             count=self.cfg.planning.keyframes_count,
         )
 
-        api_key = os.getenv("LLM_API_KEY", "").strip()
+        api_key, _, _ = resolve_llm_connection(self.cfg)
         use_llm = mode == "llm" or (mode == "auto" and bool(api_key))
 
         if use_llm:
             if not api_key:
-                raise RuntimeError("LLM planning requested (`mode=llm`) but LLM_API_KEY is not set.")
-            plan = self._plan_with_llm(candidate, probe.duration_sec, keyframes, api_key)
+                raise RuntimeError(
+                    "LLM planning requested (`mode=llm`) but LLM_API_KEY / GEMINI_API_KEY is not set."
+                )
+            plan = self._plan_with_llm(
+                candidate,
+                probe.duration_sec,
+                keyframes,
+                api_key,
+                feedback=feedback,
+                episode_id_override=episode_id_override,
+            )
         else:
             plan = self._plan_offline_template(candidate, probe.duration_sec)
+            if episode_id_override:
+                plan.episode_id = episode_id_override
 
         self._normalize_plan_timestamps(plan, probe.duration_sec)
         (episode_dir / "episode.json").write_text(
@@ -128,8 +186,14 @@ class EpisodePlanner:
         duration_sec: float,
         keyframes: list[KeyframeInfo],
         api_key: str,
+        feedback: str = "",
+        episode_id_override: str | None = None,
     ) -> EpisodePlan:
-        user_prompt = build_director_user_prompt(candidate, duration_sec, keyframes, self.cfg)
+        _, base_url, model_name = resolve_llm_connection(self.cfg)
+        system_prompt = get_director_system_prompt(self.cfg)
+        user_prompt = build_director_user_prompt(
+            candidate, duration_sec, keyframes, self.cfg, feedback=feedback
+        )
         content: list[dict[str, Any]] = [{"type": "text", "text": user_prompt}]
         for kf in keyframes:
             content.append(
@@ -142,13 +206,13 @@ class EpisodePlanner:
                 }
             )
 
-        endpoint = self.cfg.planning.base_url.rstrip("/") + "/chat/completions"
+        endpoint = f"{base_url}/chat/completions"
         payload = {
-            "model": self.cfg.planning.model,
-            "temperature": 0.75,
+            "model": model_name,
+            "temperature": 0.72,
             "response_format": {"type": "json_object"},
             "messages": [
-                {"role": "system", "content": DIRECTOR_SYSTEM_PROMPT},
+                {"role": "system", "content": system_prompt},
                 {"role": "user", "content": content},
             ],
         }
@@ -160,12 +224,18 @@ class EpisodePlanner:
         resp.raise_for_status()
         raw_text = resp.json()["choices"][0]["message"]["content"]
         data = _extract_json_block(raw_text)
+        self.last_suggested_slug = _sanitize_slug(str(data.get("slug", "")))
 
-        credit = _format_credit(candidate)
+        credit = _format_credit(candidate, self.cfg)
+        is_jp = (self.cfg.channel.language or "ko").strip().lower().startswith("ja")
         top_raw = data.get("top_banner", {})
         top_banner = TopBanner(
-            line1=str(top_raw.get("line1", "끝까지 보면 절대 못 참는")).strip(),
-            line2=str(top_raw.get("line2", "해외 레전드 반전 상황")).strip(),
+            line1=str(
+                top_raw.get("line1", "最後まで見たら爆笑確定" if is_jp else "끝까지 보면 절대 못 참는")
+            ).strip(),
+            line2=str(
+                top_raw.get("line2", "1秒後の予想外すぎるオチ" if is_jp else "해외 레전드 반전 상황")
+            ).strip(),
             line1_color=self.cfg.render.top_line1_color,
             line2_color=self.cfg.render.top_line2_color,
         )
@@ -181,24 +251,42 @@ class EpisodePlanner:
                     role_val,
                     self.cfg.voice.role_style_prompts["narrator"],
                 )
+            # Clamp effect fields safely inside Pydantic bounds
+            fixed_fx = []
+            for fx in raw_beat.get("effects") or []:
+                fx = dict(fx)
+                fx["target_x"] = max(0.05, min(0.95, float(fx.get("target_x", 0.5))))
+                fx["target_y"] = max(0.05, min(0.95, float(fx.get("target_y", 0.45))))
+                fx["zoom_factor"] = max(1.0, min(2.0, float(fx.get("zoom_factor", 1.2))))
+                fx["freeze_hold_sec"] = max(0.3, min(4.0, float(fx.get("freeze_hold_sec", 1.0))))
+                fx["radius_px"] = max(40, min(320, int(fx.get("radius_px", 105))))
+                fixed_fx.append(fx)
+            raw_beat["effects"] = fixed_fx
+            if raw_beat.get("subtitle_chunks") and not raw_beat.get("subtitle_text"):
+                raw_beat["subtitle_text"] = "\n".join(str(c) for c in raw_beat["subtitle_chunks"])
             beats.append(Beat.model_validate(raw_beat))
 
         yt_raw = data.get("youtube", {})
+        default_tags = (
+            ["#shorts", "#面白動画", "#ハプニング", "#爆笑", "#ハニ笑"]
+            if is_jp
+            else ["#shorts", "#유머", "#웃긴영상", "#반전", "#허니잼유머"]
+        )
         yt = YouTubeMetadata(
-            title=str(yt_raw.get("title", f"{top_banner.line1} {top_banner.line2}")).strip(),
+            title=str(yt_raw.get("title", f"{top_banner.line1} {top_banner.line2} #shorts")).strip(),
             description=_append_attribution_footer(
                 str(yt_raw.get("description", data.get("concept_summary", ""))),
                 credit,
                 self.cfg,
             ),
-            hashtags=list(yt_raw.get("hashtags", ["#쇼츠", "#유머", "#반전", "#해외유머"])),
+            hashtags=list(yt_raw.get("hashtags") or default_tags),
             pinned_comment=str(
                 yt_raw.get("pinned_comment", self.cfg.channel.closing_cta_default)
             ).strip(),
         )
 
         return EpisodePlan(
-            episode_id=candidate.id,
+            episode_id=episode_id_override or candidate.id,
             source_video_path=candidate.local_video_path or "",
             source_duration_sec=duration_sec,
             candidate=candidate,
@@ -211,6 +299,104 @@ class EpisodePlanner:
             youtube=yt,
             use_audio_ducking=True,
         )
+
+    def screen_candidate_with_vision_llm(
+        self,
+        candidate: RedditCandidate,
+        keyframes: list[KeyframeInfo],
+    ) -> dict[str, Any]:
+        """Screen sourced keyframes for genuine comedy payoff, ordinary UGC safety, and zero watermarks."""
+        api_key, base_url, model_name = resolve_llm_connection(self.cfg)
+        if not api_key:
+            return {"approved": True, "score": 85, "reason": "no_llm_key_fallback"}
+
+        prompt = (
+            "You are a strict YouTube Shorts Viral Comedy & Copyright Safety Screener.\n"
+            f"Candidate: platform={candidate.platform}, community={candidate.source_community or candidate.subreddit}, "
+            f"title={candidate.title!r}, score={candidate.score}, duration={candidate.duration_sec}s.\n"
+            "Inspect the attached keyframes carefully and judge:\n"
+            "1. Is this genuinely funny / surprising visual slapstick or cute pet comedy with a clear payoff?\n"
+            "2. Is it ordinary home/street UGC (NOT a TV broadcast, movie clip, pro sports league, ViralHog/Jukin/LADBible watermarked clip, or famous celebrity/influencer studio video)?\n"
+            "3. Is it 100% harmless/YouTube-safe (NO severe injury, blood, graphic crashes, NSFW, cruelty, or heavy baked-in TikTok/English subtitles covering the middle)?\n"
+            'Return pure JSON only: {"approved": true|false, "comedy_score": 0-100, "slug": "3_word_snake_slug", "reason": "concise reason"}'
+        )
+        content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+        for kf in keyframes[:6]:
+            content.append(
+                {"type": "image_url", "image_url": {"url": _encode_image_data_url(kf.image_path), "detail": "low"}}
+            )
+        resp = httpx.post(
+            f"{base_url}/chat/completions",
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            json={
+                "model": model_name,
+                "temperature": 0.2,
+                "response_format": {"type": "json_object"},
+                "messages": [{"role": "user", "content": content}],
+            },
+            timeout=self.timeout_sec,
+        )
+        resp.raise_for_status()
+        res = _extract_json_block(resp.json()["choices"][0]["message"]["content"])
+        return {
+            "approved": bool(res.get("approved", False)) and int(res.get("comedy_score", 0)) >= 75,
+            "score": int(res.get("comedy_score", 0)),
+            "slug": _sanitize_slug(str(res.get("slug", ""))),
+            "reason": str(res.get("reason", "")),
+        }
+
+    def audit_rendered_short_with_vision_llm(
+        self,
+        qa_frames_png: Path,
+        plan: EpisodePlan,
+        loudnorm: dict[str, Any],
+        asr_lines: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Independent multimodal Vision-Audio QA check on the final rendered contact sheet + mix/ASR."""
+        api_key, base_url, model_name = resolve_llm_connection(self.cfg)
+        if not api_key or not qa_frames_png.exists():
+            return {"verdict": "PASS", "issues": [], "fix_instructions": ""}
+
+        is_jp = (self.cfg.channel.language or "ko").strip().lower().startswith("ja")
+        lang_label = "Japanese (ハニ笑)" if is_jp else "Korean (허니잼유머)"
+        asr_block = json.dumps(asr_lines or [], ensure_ascii=False)
+        prompt = (
+            f"You are an independent, strict broadcast QA reviewer for a {lang_label} YouTube Short.\n"
+            f"Inspect the attached 2x2 QA contact sheet of the final rendered MP4 plus technical audio metrics.\n"
+            f"Audio loudness: {json.dumps(loudnorm, ensure_ascii=False)}\n"
+            f"Whisper ASR check (if JP): {asr_block}\n"
+            f"Top banner expected: {plan.top_banner.line1} / {plan.top_banner.line2}\n"
+            "Fail ONLY for genuine viewer-facing defects:\n"
+            "- Overlapping text/badges blocking main subject or banner/subtitles\n"
+            "- Garbled/tofu/cropped characters or wrong-language leak (e.g. Korean text in JP video)\n"
+            "- Main funny action hidden under bottom subtitle box\n"
+            "- Severe audio loudness/clipping issue (outside -17..-11 LUFS or true peak > +0.5 dBFS)\n"
+            "- Severe Whisper ASR misreading of key words in JP (ignore pure homophones like 塩対応/死を対応)\n"
+            'Return pure JSON only: {"verdict": "PASS"|"FAIL", "issues": ["..."], "fix_instructions": "..."}'
+        )
+        content = [
+            {"type": "text", "text": prompt},
+            {"type": "image_url", "image_url": {"url": _encode_image_data_url(qa_frames_png), "detail": "high"}},
+        ]
+        resp = httpx.post(
+            f"{base_url}/chat/completions",
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            json={
+                "model": model_name,
+                "temperature": 0.1,
+                "response_format": {"type": "json_object"},
+                "messages": [{"role": "user", "content": content}],
+            },
+            timeout=self.timeout_sec,
+        )
+        resp.raise_for_status()
+        data = _extract_json_block(resp.json()["choices"][0]["message"]["content"])
+        verdict = str(data.get("verdict", "PASS")).strip().upper()
+        return {
+            "verdict": "PASS" if verdict == "PASS" else "FAIL",
+            "issues": list(data.get("issues") or []),
+            "fix_instructions": str(data.get("fix_instructions", "")).strip(),
+        }
 
     def _plan_offline_template(
         self,

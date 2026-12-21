@@ -15,11 +15,38 @@ from shorts_v2.models import RenderArtifacts
 import re
 
 
+def _guess_mime(path: Path) -> str:
+    ext = path.suffix.lower()
+    return {
+        ".mp4": "video/mp4",
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".md": "text/markdown",
+        ".txt": "text/plain",
+        ".srt": "application/x-subrip",
+        ".json": "application/json",
+        ".wav": "audio/wav",
+    }.get(ext, "application/octet-stream")
+
+
 def _ensure_episode_subfolder(gdrive_bin: str, parent_folder_id: str, folder_name: str) -> str:
     """Create or reuse `folder_name` directly inside `parent_folder_id` on Google Drive."""
-    ls_proc = subprocess.run([gdrive_bin, "readonly", "ls", parent_folder_id], capture_output=True, text=True)
+    ls_proc = subprocess.run([gdrive_bin, "readonly", "ls", parent_folder_id, "--json"], capture_output=True, text=True)
     if ls_proc.returncode == 0:
-        for line in ls_proc.stdout.splitlines():
+        raw = (ls_proc.stdout or "").strip()
+        if raw.startswith("["):
+            try:
+                for entry in json.loads(raw):
+                    if (
+                        isinstance(entry, dict)
+                        and entry.get("mimeType") == "application/vnd.google-apps.folder"
+                        and str(entry.get("name", "")).strip() == folder_name
+                    ):
+                        return str(entry.get("id", "")).strip()
+            except json.JSONDecodeError:
+                pass
+        for line in raw.splitlines():
             parts = line.split()
             if len(parts) >= 3 and parts[1] == folder_name and "folder" in parts:
                 return parts[0]
@@ -65,17 +92,43 @@ def publish_episode_to_gdrive(
     if not files_to_upload:
         raise FileNotFoundError(f"No release artifacts found in {ep_dir}")
 
-    gdrive_bin = shutil.which("gdrive")
-    if not dry_run and not gdrive_bin:
-        raise RuntimeError("`gdrive` CLI is not available on PATH. Connect Google Drive plugin or run with `--dry-run`.")
+    from shorts_v2.youtube.drive_api import GoogleDriveApiClient, should_use_drive_rest_api
+
+    use_api = should_use_drive_rest_api()
+    api_client = GoogleDriveApiClient() if (not dry_run and use_api) else None
+    gdrive_bin = None if use_api else shutil.which("gdrive")
+    if not dry_run and api_client is None and not gdrive_bin:
+        raise RuntimeError(
+            "`gdrive` CLI is not available and `GDRIVE_REFRESH_TOKEN` is not set. "
+            "Connect Google Drive plugin, set GDRIVE_REFRESH_TOKEN, or run with `--dry-run`."
+        )
 
     target_folder_id = folder_id
     if not dry_run and not target_folder_id and parent_folder_id:
-        target_folder_id = _ensure_episode_subfolder(
-            gdrive_bin,  # type: ignore[arg-type]
-            parent_folder_id=parent_folder_id,
-            folder_name=f"Shorts-V2_{rm.episode_id}",
+        folder_name = f"Shorts-V2_{rm.episode_id}"
+        if api_client is not None:
+            target_folder_id = api_client.create_folder(folder_name, parent_folder_id)
+        else:
+            target_folder_id = _ensure_episode_subfolder(
+                gdrive_bin,  # type: ignore[arg-type]
+                parent_folder_id=parent_folder_id,
+                folder_name=folder_name,
+            )
+
+    existing_cli_files: dict[str, str] = {}
+    if not dry_run and gdrive_bin and target_folder_id:
+        ls_existing = subprocess.run(
+            [gdrive_bin, "readonly", "ls", target_folder_id, "--json"],
+            capture_output=True,
+            text=True,
         )
+        if ls_existing.returncode == 0 and (ls_existing.stdout or "").strip().startswith("["):
+            try:
+                for entry in json.loads(ls_existing.stdout):
+                    if isinstance(entry, dict):
+                        existing_cli_files[str(entry.get("name", "")).strip()] = str(entry.get("id", "")).strip()
+            except json.JSONDecodeError:
+                pass
 
     uploaded: list[dict[str, str]] = []
     for path in files_to_upload:
@@ -91,9 +144,27 @@ def publish_episode_to_gdrive(
             )
             continue
 
-        cmd = [gdrive_bin, "mutate", "upload", str(path)]  # type: ignore[list-item]
-        if target_folder_id:
-            cmd.extend(["--parent", target_folder_id])
+        if api_client is not None:
+            if not target_folder_id:
+                raise RuntimeError("Drive API publish requires `folder_id` or `parent_folder_id`.")
+            fid = api_client.upsert_file(path, target_folder_id, mime_type=_guess_mime(path))
+            uploaded.append(
+                {
+                    "file": path.name,
+                    "sha256": sha,
+                    "status": "uploaded",
+                    "output": f"ID: {fid}",
+                }
+            )
+            continue
+
+        existing_fid = existing_cli_files.get(path.name, "")
+        if existing_fid:
+            cmd = [gdrive_bin, "mutate", "update", existing_fid, str(path)]  # type: ignore[list-item]
+        else:
+            cmd = [gdrive_bin, "mutate", "upload", str(path)]  # type: ignore[list-item]
+            if target_folder_id:
+                cmd.extend(["--parent", target_folder_id])
         proc = subprocess.run(cmd, capture_output=True, text=True)
         if proc.returncode != 0:
             raise RuntimeError(f"gdrive upload failed for {path.name}: {proc.stderr.strip()}")

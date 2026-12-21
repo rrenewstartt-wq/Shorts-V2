@@ -1151,6 +1151,34 @@ def _cmd_youtube_post_comments(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_auto_produce(args: argparse.Namespace) -> int:
+    from shorts_v2.automation.factory import run_auto_produce
+
+    results = run_auto_produce(
+        cfg_kr_path=args.kr_config,
+        cfg_jp_path=args.jp_config,
+        count=int(args.count),
+        max_buffer_days=float(args.max_buffer_days),
+        upload_youtube=bool(args.upload_youtube),
+        dry_run=bool(args.dry_run),
+    )
+    table = Table(title=f"Shorts-V2 Autonomous Production ({'DRY-RUN' if args.dry_run else 'LIVE'})")
+    table.add_column("EP", justify="right")
+    table.add_column("Status")
+    table.add_column("KR / JP Episodes")
+    table.add_column("YouTube Schedule")
+    for r in results:
+        table.add_row(
+            f"EP{r.episode_num:02d}" if r.episode_num else "-",
+            r.status,
+            f"{r.kr_episode_id} / {r.jp_episode_id}" if r.kr_episode_id else "; ".join(r.notes[:2]),
+            f"KR:{r.kr_publish_at or '-'} | JP:{r.jp_publish_at or '-'}",
+        )
+    console.print(table)
+    failed = any(r.status == "failed" for r in results)
+    return 1 if failed else 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="shorts-v2",
@@ -1417,6 +1445,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_yt_cmt.add_argument("--dry-run", action="store_true")
     p_yt_cmt.add_argument("--sync-drive-ledger", action="store_true", help="Pull & backup ledger to Drive")
     p_yt_cmt.set_defaults(func=_cmd_youtube_post_comments)
+
+    # auto-produce — Full End-to-End Autonomous Paired KR+JP Production & YouTube Scheduling
+    p_auto = sub.add_parser(
+        "auto-produce",
+        help="End-to-end autonomous paired KR+JP production, QA, Drive publish & YouTube scheduling",
+    )
+    p_auto.add_argument("--count", type=int, default=1, help="Number of paired KR+JP episodes to produce (default: 1)")
+    p_auto.add_argument(
+        "--max-buffer-days",
+        type=float,
+        default=5.0,
+        help="Skip production when both channels already have >= N days scheduled (0 = force)",
+    )
+    p_auto.add_argument("--kr-config", default="config/default.yaml")
+    p_auto.add_argument("--jp-config", default="config/jp.yaml")
+    p_auto.add_argument("--upload-youtube", action="store_true", help="Immediately schedule onto KR & JP YouTube")
+    p_auto.add_argument("--dry-run", action="store_true", help="Dry-run without live Drive/YouTube mutations")
+    p_auto.set_defaults(func=_cmd_auto_produce)
 
     return parser
 

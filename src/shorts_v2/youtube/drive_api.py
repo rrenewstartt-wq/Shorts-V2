@@ -167,11 +167,50 @@ class GoogleDriveApiClient:
             )
         return str(resp.json().get("id", file_id)).strip()
 
+    def create_folder(self, folder_name: str, parent_folder_id: str) -> str:
+        """Create or reuse an existing subfolder `folder_name` directly inside `parent_folder_id`."""
+        target_name = folder_name.strip()
+        parent_id = parent_folder_id.strip()
+        for entry in self.list_folder(parent_id):
+            if (
+                isinstance(entry, dict)
+                and entry.get("mimeType") == "application/vnd.google-apps.folder"
+                and str(entry.get("name", "")).strip() == target_name
+            ):
+                existing_id = str(entry.get("id", "")).strip()
+                if existing_id:
+                    return existing_id
+
+        payload = {
+            "name": target_name,
+            "mimeType": "application/vnd.google-apps.folder",
+            "parents": [parent_id],
+        }
+        headers = {
+            **self._auth_headers(),
+            "Content-Type": "application/json; charset=UTF-8",
+        }
+        with httpx.Client(timeout=self._timeout) as client:
+            resp = client.post(
+                GOOGLE_DRIVE_FILES_URL,
+                headers=headers,
+                params={"supportsAllDrives": "true"},
+                json=payload,
+            )
+        if resp.status_code >= 400:
+            raise RuntimeError(
+                f"Google Drive 폴더 생성 실패 ({target_name}, HTTP {resp.status_code}): {resp.text[:240]}"
+            )
+        fid = str(resp.json().get("id", "")).strip()
+        if not fid:
+            raise RuntimeError(f"Google Drive 폴더 생성 응답에 id가 없습니다 ({target_name}).")
+        return fid
+
     def upload_file(
         self,
         local_path: Path,
         parent_folder_id: str,
-        mime_type: str = "application/json",
+        mime_type: str = "application/octet-stream",
     ) -> str:
         """Upload a new file into `parent_folder_id` using multipart upload and return its Drive file ID."""
         boundary = "shorts_v2_drive_boundary_7f9a2c"
@@ -192,7 +231,7 @@ class GoogleDriveApiClient:
             **self._auth_headers(),
             "Content-Type": f"multipart/related; boundary={boundary}",
         }
-        with httpx.Client(timeout=self._timeout) as client:
+        with httpx.Client(timeout=max(self._timeout, 300.0)) as client:
             resp = client.post(
                 GOOGLE_DRIVE_UPLOAD_URL,
                 headers=headers,
@@ -204,3 +243,17 @@ class GoogleDriveApiClient:
                 f"Google Drive 파일 업로드 실패 ({local_path.name}, HTTP {resp.status_code}): {resp.text[:240]}"
             )
         return str(resp.json().get("id", "")).strip()
+
+    def upsert_file(
+        self,
+        local_path: Path,
+        parent_folder_id: str,
+        mime_type: str = "application/octet-stream",
+    ) -> str:
+        """Upload `local_path` into `parent_folder_id`, updating in place if a file with the same name exists."""
+        for entry in self.list_folder(parent_folder_id):
+            if isinstance(entry, dict) and str(entry.get("name", "")).strip() == local_path.name:
+                existing_id = str(entry.get("id", "")).strip()
+                if existing_id:
+                    return self.update_file(existing_id, local_path, mime_type=mime_type)
+        return self.upload_file(local_path, parent_folder_id, mime_type=mime_type)
