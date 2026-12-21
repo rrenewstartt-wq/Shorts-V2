@@ -121,7 +121,7 @@ DIRECTOR_SYSTEM_PROMPT_JP = """あなたは登録者50万人超えの日本向�
 
 
 def get_director_system_prompt(cfg: AppConfig) -> str:
-    if (cfg.channel.language or "ko").strip().lower().startswith("ja"):
+    if (cfg.planning.default_language or "ko").strip().lower().startswith("ja"):
         return DIRECTOR_SYSTEM_PROMPT_JP
     return DIRECTOR_SYSTEM_PROMPT
 
@@ -134,7 +134,7 @@ def build_director_user_prompt(
     feedback: str = "",
 ) -> str:
     """Build user prompt pairing global UGC post context with extracted keyframe timestamps."""
-    is_jp = (cfg.channel.language or "ko").strip().lower().startswith("ja")
+    is_jp = (cfg.planning.default_language or "ko").strip().lower().startswith("ja")
     frame_lines = "\n".join(
         f"- Keyframe #{kf.index}: t={kf.timestamp_sec:.2f}s" for kf in keyframes
     )

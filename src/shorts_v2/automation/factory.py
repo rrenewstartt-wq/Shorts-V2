@@ -384,7 +384,7 @@ def _produce_one_language(
     dry_run: bool,
 ) -> tuple[Path, bool, list[str], str]:
     """Produce, voice-clone, render, QA, and Drive-publish one language edition (KR or JP)."""
-    is_jp = (cfg.channel.language or "ko").strip().lower().startswith("ja")
+    is_jp = (cfg.planning.default_language or "ko").strip().lower().startswith("ja")
     ep_dir = (cfg.workspace_dir / "episodes" / ep_id).resolve()
     ep_dir.mkdir(parents=True, exist_ok=True)
     local_src = ep_dir / "source.mp4"

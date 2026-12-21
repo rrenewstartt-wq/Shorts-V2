@@ -199,7 +199,7 @@ def synth_anchored_episode(
     wrapper: object | None = None,
 ) -> VoiceManifest:
     """Synthesize all (or selected) beats with HiFi-Combined bright-anchored VoxCPM2 48kHz."""
-    lang = (cfg.channel.language or "ko").strip().lower()
+    lang = (cfg.planning.default_language or "ko").strip().lower()
     is_jp = lang.startswith("ja")
     ref_wav, kr_anchor, jp_anchor = resolve_voice_anchors(cfg)
     anchor_wav = jp_anchor if is_jp else kr_anchor

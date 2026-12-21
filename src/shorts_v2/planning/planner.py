@@ -80,7 +80,7 @@ def _extract_json_block(text: str) -> dict[str, Any]:
 def _format_credit(candidate: RedditCandidate, cfg: AppConfig | None = None) -> CreditInfo:
     author = (candidate.author or "original_creator").lstrip("u/")
     platform = candidate.platform or "Reddit"
-    is_jp = bool(cfg and (cfg.channel.language or "ko").strip().lower().startswith("ja"))
+    is_jp = bool(cfg and (cfg.planning.default_language or "ko").strip().lower().startswith("ja"))
     if cfg is not None:
         display = "出典：海外SNS" if is_jp else "출처: 해외 커뮤니티"
     elif platform.lower() == "reddit":
@@ -96,7 +96,7 @@ def _format_credit(candidate: RedditCandidate, cfg: AppConfig | None = None) -> 
 
 
 def _append_attribution_footer(description: str, credit: CreditInfo, cfg: AppConfig) -> str:
-    is_jp = (cfg.channel.language or "ko").strip().lower().startswith("ja")
+    is_jp = (cfg.planning.default_language or "ko").strip().lower().startswith("ja")
     if is_jp:
         if "権利・削除のお問い合わせ" in description or "Credit:" in description:
             return description
@@ -227,7 +227,7 @@ class EpisodePlanner:
         self.last_suggested_slug = _sanitize_slug(str(data.get("slug", "")))
 
         credit = _format_credit(candidate, self.cfg)
-        is_jp = (self.cfg.channel.language or "ko").strip().lower().startswith("ja")
+        is_jp = (self.cfg.planning.default_language or "ko").strip().lower().startswith("ja")
         top_raw = data.get("top_banner", {})
         top_banner = TopBanner(
             line1=str(
@@ -357,7 +357,7 @@ class EpisodePlanner:
         if not api_key or not qa_frames_png.exists():
             return {"verdict": "PASS", "issues": [], "fix_instructions": ""}
 
-        is_jp = (self.cfg.channel.language or "ko").strip().lower().startswith("ja")
+        is_jp = (self.cfg.planning.default_language or "ko").strip().lower().startswith("ja")
         lang_label = "Japanese (ハニ笑)" if is_jp else "Korean (허니잼유머)"
         asr_block = json.dumps(asr_lines or [], ensure_ascii=False)
         prompt = (
