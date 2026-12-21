@@ -1,0 +1,27 @@
+name: Keep GitHub Actions Schedules Alive (60-Day Prevention)
+
+on:
+  schedule:
+    # Runs once on the 1st of every month at 12:00 KST (03:00 UTC) so GitHub never auto-pauses cron workflows after 60 days
+    - cron: "0 3 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Refresh monthly schedule keep-alive heartbeat
+        run: |
+          mkdir -p .github
+          date -u +"%Y-%m-%dT%H:%M:%SZ" > .github/.keepalive
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .github/.keepalive
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(ci): monthly keep-alive heartbeat for 24/7 Shorts automation"
+            git push
+          fi

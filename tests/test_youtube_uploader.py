@@ -331,3 +331,31 @@ def test_drive_rest_api_dual_backend_for_github_actions(
             assert pulled.drive_ledger_file_id == "1LedgerFileId"
 
 
+def test_video_insert_body_compliance_flags_and_strategic_tags(tmp_path: Path) -> None:
+    from shorts_v2.youtube.metadata import build_strategic_youtube_tags
+
+    ep_dir = tmp_path / "ep24_cat_kibble"
+    ep_dir.mkdir()
+    mp4 = ep_dir / "ep24_cat_kibble_short.mp4"
+    mp4.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"0" * 1024)
+    (ep_dir / "upload_pack.md").write_text(
+        "## 제목\n매일 밥 더 달라던 뚱냥이한테 사료 한 포대 쏟아줬더니 정색한 반응ㅋㅋ\n\n"
+        "## 설명\n```text\n사료 폭탄 맞은 뚱냥이의 반전 반응!\n#shorts #고양이 #허니잼유머\n```\n\n"
+        "## 고정 댓글\n집사님들 공감하시나요?\n",
+        encoding="utf-8",
+    )
+    pkg = extract_upload_package(ep_dir, channel="kr")
+    body = build_video_insert_body(pkg, privacy_status="private", publish_at="2026-12-30T19:00:00+09:00")
+    assert body["status"]["selfDeclaredMadeForKids"] is False
+    assert body["status"]["containsSyntheticMedia"] is True
+    assert body["paidProductPlacementDetails"]["hasPaidProductPlacement"] is False
+    assert "고양이" in body["snippet"]["tags"]
+    assert "고기" not in body["snippet"]["tags"]
+    assert len(body["snippet"]["tags"]) >= 15
+
+    jp_tags = build_strategic_youtube_tags("jp", "毎日ご飯をねだる猫にカリカリを山盛りあげたらドン引き", "")
+    assert "猫" in jp_tags
+    assert "焼肉" not in jp_tags
+
+
+

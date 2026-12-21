@@ -31,7 +31,8 @@ from shorts_v2.youtube.oauth import (
 )
 
 YOUTUBE_RESUMABLE_UPLOAD_URL = (
-    "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status"
+    "https://www.googleapis.com/upload/youtube/v3/videos"
+    "?uploadType=resumable&part=snippet,status,paidProductPlacementDetails"
 )
 YOUTUBE_COMMENT_THREADS_URL = "https://www.googleapis.com/youtube/v3/commentThreads?part=snippet"
 YOUTUBE_VIDEOS_STATUS_URL = "https://www.googleapis.com/youtube/v3/videos"
@@ -78,11 +79,12 @@ def build_video_insert_body(
     privacy_status: PrivacyStatus = "private",
     publish_at: str | None = None,
 ) -> dict[str, Any]:
-    """Construct exact JSON payload for YouTube Data API v3 `videos.insert`."""
+    """Construct exact JSON payload for YouTube Data API v3 `videos.insert` with full compliance flags."""
     eff_privacy, eff_publish_at = validate_publish_at(publish_at, privacy_status)
     status_obj: dict[str, Any] = {
         "privacyStatus": eff_privacy,
         "selfDeclaredMadeForKids": pkg.made_for_kids,
+        "containsSyntheticMedia": pkg.contains_synthetic_media,
     }
     if eff_publish_at:
         status_obj["publishAt"] = eff_publish_at
@@ -97,7 +99,15 @@ def build_video_insert_body(
     if pkg.tags:
         snippet_obj["tags"] = pkg.tags
 
-    return {"snippet": snippet_obj, "status": status_obj}
+    paid_obj: dict[str, Any] = {
+        "hasPaidProductPlacement": pkg.has_paid_product_placement,
+    }
+
+    return {
+        "snippet": snippet_obj,
+        "status": status_obj,
+        "paidProductPlacementDetails": paid_obj,
+    }
 
 
 class YouTubeResumableUploader:
@@ -494,3 +504,79 @@ class YouTubeResumableUploader:
             else:
                 save_ledger(ledger, self.ledger_path)
         return results
+
+    def update_video_compliance_and_tags(
+        self,
+        *,
+        channel: ChannelKey,
+        video_id: str,
+        tags: list[str],
+        made_for_kids: bool = False,
+        has_paid_product_placement: bool = False,
+        contains_synthetic_media: bool = True,
+        access_token: str | None = None,
+    ) -> dict[str, Any]:
+        """Update an existing scheduled/uploaded video's tags & compliance flags via YouTube Data API v3."""
+        tok = access_token or self._authenticate_channel(channel)[0]
+        headers = {"Authorization": f"Bearer {tok}", "Content-Type": "application/json"}
+        cur_resp = httpx.get(
+            YOUTUBE_VIDEOS_STATUS_URL,
+            params={"part": "snippet,status,paidProductPlacementDetails", "id": video_id},
+            headers={"Authorization": f"Bearer {tok}"},
+            timeout=30.0,
+        )
+        if cur_resp.status_code != 200:
+            raise RuntimeError(f"videos.list 실패 (HTTP {cur_resp.status_code}): {cur_resp.text[:300]}")
+        items = cur_resp.json().get("items") or []
+        if not items:
+            raise RuntimeError(f"영상을 찾을 수 없습니다: {video_id}")
+        item = items[0]
+        snip = item.get("snippet") or {}
+        stat = item.get("status") or {}
+
+        lang = "ja" if channel == "jp" else "ko"
+        new_snippet: dict[str, Any] = {
+            "title": snip["title"],
+            "description": snip.get("description", ""),
+            "categoryId": snip.get("categoryId", "23"),
+            "defaultLanguage": snip.get("defaultLanguage", lang),
+            "defaultAudioLanguage": snip.get("defaultAudioLanguage", lang),
+            "tags": tags,
+        }
+        new_status: dict[str, Any] = {
+            "privacyStatus": stat.get("privacyStatus", "private"),
+            "selfDeclaredMadeForKids": made_for_kids,
+            "containsSyntheticMedia": contains_synthetic_media,
+        }
+        if stat.get("publishAt"):
+            new_status["publishAt"] = stat["publishAt"]
+
+        body = {
+            "id": video_id,
+            "snippet": new_snippet,
+            "status": new_status,
+            "paidProductPlacementDetails": {
+                "hasPaidProductPlacement": has_paid_product_placement,
+            },
+        }
+        upd = httpx.put(
+            YOUTUBE_VIDEOS_STATUS_URL,
+            params={"part": "snippet,status,paidProductPlacementDetails"},
+            headers=headers,
+            json=body,
+            timeout=30.0,
+        )
+        if upd.status_code != 200:
+            raise RuntimeError(f"videos.update 실패 (HTTP {upd.status_code}): {upd.text[:400]}")
+        res = upd.json()
+        return {
+            "video_id": video_id,
+            "channel": channel,
+            "tags_count": len(res.get("snippet", {}).get("tags") or []),
+            "tags": res.get("snippet", {}).get("tags") or [],
+            "privacy_status": res.get("status", {}).get("privacyStatus"),
+            "publish_at": res.get("status", {}).get("publishAt"),
+            "made_for_kids": res.get("status", {}).get("selfDeclaredMadeForKids"),
+            "has_paid_product_placement": res.get("paidProductPlacementDetails", {}).get("hasPaidProductPlacement"),
+            "contains_synthetic_media_sent": contains_synthetic_media,
+        }

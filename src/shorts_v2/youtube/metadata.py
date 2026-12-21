@@ -14,7 +14,66 @@ from shorts_v2.youtube.oauth import ChannelKey
 
 MAX_TITLE_CHARS = 100
 MAX_DESCRIPTION_CHARS = 5000
-MAX_TAGS_TOTAL_CHARS = 480
+MAX_TAGS_TOTAL_CHARS = 460
+
+KR_CORE_SHORTS_TAGS = [
+    "shorts",
+    "쇼츠",
+    "유튜브쇼츠",
+    "웃긴영상",
+    "유머",
+    "해외유머",
+    "해외반응",
+    "레전드",
+    "반전",
+    "웃참",
+    "웃참챌린지",
+    "꿀잼",
+    "실화",
+    "리액션",
+    "허니잼유머",
+]
+
+JP_CORE_SHORTS_TAGS = [
+    "shorts",
+    "ショート",
+    "ショート動画",
+    "面白動画",
+    "爆笑",
+    "海外の反応",
+    "海外面白動画",
+    "ハプニング",
+    "衝撃映像",
+    "笑える動画",
+    "ツッコミ",
+    "オチが最高",
+    "神回",
+    "リアクション",
+    "ハニ笑",
+]
+
+KR_TOPIC_TAG_RULES: list[tuple[tuple[str, ...], list[str]]] = [
+    (("고양이", "냥이", "뚱냥이", "사료", "고양"), ["고양이", "뚱냥이", "고양이영상", "집사", "반려묘", "동물유머"]),
+    (("강아지", "닥스훈트", "댕댕이", "꼬리", "개"), ["강아지", "댕댕이", "닥스훈트", "강아지영상", "반려견", "동물유머", "아기와강아지"]),
+    (("선크림", "광택제", "의족", "러닝", "다리"), ["대반전", "유쾌한반전", "선크림", "의족", "러닝", "긍정마인드", "병맛유머"]),
+    (("고기", "바베큐", "불기둥", "화상", "먹방"), ["바베큐", "고기", "먹방", "음식실패", "몸개그", "일상코미디"]),
+    (("오토바이", "강", "잠수", "물", "바이크"), ["오토바이", "강건너기", "수직잠수", "몸개그", "해외레전드", "실패영상"]),
+    (("지하철", "공중제비", "백덤블링", "벤치", "어르신"), ["지하철", "공중제비", "백덤블링", "레전드리액션", "현실반응", "몰카느낌"]),
+    (("커피", "차", "운전", "맞바람", "참교육"), ["참교육", "즉각참교육", "사이다", "운전", "커피", "인과응보"]),
+    (("복싱", "가발", "펀치", "경기"), ["복싱", "가발", "방송사고", "스포츠유머", "대참사"]),
+]
+
+JP_TOPIC_TAG_RULES: list[tuple[tuple[str, ...], list[str]]] = [
+    (("猫", "子猫", "カリカリ", "にゃん"), ["猫", "猫動画", "ぬこ", "ペット", "癒し動画", "動物ハプニング"]),
+    (("犬", "尻尾", "ワンコ", "赤ちゃん"), ["犬", "犬動画", "ダックスフンド", "ペット", "赤ちゃんと犬", "癒し動画", "可愛い"]),
+    (("柵", "米粒", "裏ワザ"), ["ライフハック", "失敗動画", "ご飯", "日常コメディ", "コント", "予想外"]),
+    (("焼肉", "火柱", "熱々"), ["焼肉", "飯テロ", "グルメ", "ハプニング動画", "体当たり", "大爆笑"]),
+    (("バイク", "川", "水没"), ["バイク", "川渡り", "水没", "失敗動画", "海外ハプニング", "ドジ"]),
+    (("駅", "ベンチ", "バク宙", "二度見"), ["バク宙", "神業", "二度見", "駅", "驚きの反応", "人間観察"]),
+    (("コーヒー", "車", "向かい風", "スカッと"), ["スカッと", "自業自得", "車", "ドライブ", "因果応報"]),
+    (("ボクシング", "カツラ", "パンチ"), ["ボクシング", "カツラ", "試合ハプニング", "スポーツ面白", "大爆笑"]),
+    (("足", "ツヤ出し", "スプレー", "走る", "義足"), ["大どんでん返し", "ポジティブ", "義足", "ランニング", "神オチ"]),
+]
 
 
 class YouTubeUploadPackage(BaseModel):
@@ -31,6 +90,8 @@ class YouTubeUploadPackage(BaseModel):
     default_language: str = "ko"
     default_audio_language: str = "ko"
     made_for_kids: bool = False
+    has_paid_product_placement: bool = False
+    contains_synthetic_media: bool = True
     source_metadata_path: str = ""
 
 
@@ -67,6 +128,11 @@ def _sanitize_title(raw_title: str) -> str:
     return title
 
 
+def _youtube_tag_cost(tag: str) -> int:
+    # YouTube counts spaces inside tags as wrapped in quotes (+2) plus 1 separator
+    return len(tag) + (2 if " " in tag else 0)
+
+
 def _sanitize_tags(hashtags: list[str], fallback_text: str = "") -> list[str]:
     candidates: list[str] = list(hashtags)
     if fallback_text:
@@ -76,18 +142,43 @@ def _sanitize_tags(hashtags: list[str], fallback_text: str = "") -> list[str]:
     total_chars = 0
     for raw in candidates:
         tag = raw.strip().lstrip("#").replace(",", "").strip()
-        if not tag or len(tag) > 60:
+        if not tag or (len(tag) < 2 and tag.isascii()) or len(tag) > 60:
             continue
         key = tag.lower()
         if key in seen:
             continue
-        cost = len(tag) + (1 if cleaned else 0)
+        cost = _youtube_tag_cost(tag) + (1 if cleaned else 0)
         if total_chars + cost > MAX_TAGS_TOTAL_CHARS:
-            break
+            continue
         seen.add(key)
         cleaned.append(tag)
         total_chars += cost
     return cleaned
+
+
+def build_strategic_youtube_tags(
+    channel: ChannelKey,
+    title: str,
+    description: str,
+    base_hashtags: list[str] | None = None,
+    extra_tags: list[str] | None = None,
+) -> list[str]:
+    """Generate algorithm-optimized multi-tier YouTube Shorts tags (topic + viral discovery + brand) under 460 chars."""
+    blob = f"{title} {description}"
+    pool: list[str] = []
+    if extra_tags:
+        pool.extend(extra_tags)
+    if base_hashtags:
+        pool.extend(base_hashtags)
+
+    rules = JP_TOPIC_TAG_RULES if channel == "jp" else KR_TOPIC_TAG_RULES
+    for triggers, matched_tags in rules:
+        if any(t in blob for t in triggers):
+            pool.extend(matched_tags)
+
+    core = JP_CORE_SHORTS_TAGS if channel == "jp" else KR_CORE_SHORTS_TAGS
+    pool.extend(core)
+    return _sanitize_tags(pool, fallback_text=blob)
 
 
 def _compose_description(description: str, hashtags: list[str]) -> str:
@@ -239,7 +330,12 @@ def extract_upload_package(
 
     final_title = _sanitize_title(title)
     final_desc = _compose_description(description, hashtags)
-    final_tags = _sanitize_tags(hashtags, fallback_text=f"{final_title} {final_desc}")
+    final_tags = build_strategic_youtube_tags(
+        channel=channel,
+        title=final_title,
+        description=final_desc,
+        base_hashtags=hashtags,
+    )
 
     return YouTubeUploadPackage(
         episode_id=episode_id,
@@ -255,5 +351,7 @@ def extract_upload_package(
         default_language=lang,
         default_audio_language=lang,
         made_for_kids=bool(made_for_kids),
+        has_paid_product_placement=False,
+        contains_synthetic_media=True,
         source_metadata_path=meta_src,
     )
