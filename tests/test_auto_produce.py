@@ -66,6 +66,12 @@ def test_resolve_llm_connection_auto_routes_gemini_keys(monkeypatch: pytest.Monk
     assert base_url == GEMINI_OPENAI_BASE_URL
     assert "gemini" in model
 
+    monkeypatch.setenv("LLM_API_KEY", "AQ.DummyVertexGeminiKey456")
+    key_aq, base_aq, model_aq = resolve_llm_connection(cfg)
+    assert key_aq == "AQ.DummyVertexGeminiKey456"
+    assert base_aq == GEMINI_OPENAI_BASE_URL
+    assert "gemini" in model_aq
+
     monkeypatch.setenv("LLM_API_KEY", "sk-dummy-openai-key")
     key2, base_url2, model2 = resolve_llm_connection(cfg)
     assert key2 == "sk-dummy-openai-key"

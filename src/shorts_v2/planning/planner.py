@@ -43,7 +43,7 @@ def resolve_llm_connection(cfg: AppConfig) -> tuple[str, str, str]:
     api_key = os.getenv("LLM_API_KEY", "").strip() or os.getenv("GEMINI_API_KEY", "").strip()
     env_base = os.getenv("LLM_BASE_URL", "").strip()
     env_model = os.getenv("LLM_MODEL", "").strip()
-    is_gemini_key = api_key.startswith("AIza") or (
+    is_gemini_key = api_key.startswith(("AIza", "AQ.")) or (
         bool(os.getenv("GEMINI_API_KEY", "").strip()) and not os.getenv("LLM_API_KEY", "").strip()
     )
     if is_gemini_key:
