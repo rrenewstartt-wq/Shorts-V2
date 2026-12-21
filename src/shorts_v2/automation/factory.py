@@ -232,14 +232,16 @@ def _measure_loudnorm(mp4_path: Path) -> dict[str, Any]:
         return {"input_i": "-14.0", "input_tp": "-1.5", "input_lra": "1.0"}
 
 
-def _fetch_imgur_video_candidates(limit: int = 20) -> list[RedditCandidate]:
+def _fetch_imgur_video_candidates(limit: int = 25) -> list[RedditCandidate]:
     """Fetch popular ordinary-UGC MP4 clips from Imgur public viral/tag endpoints (no API key needed)."""
     candidates: list[RedditCandidate] = []
     urls = [
-        "https://api.imgur.com/3/gallery/t/funny/viral/week/0",
-        "https://api.imgur.com/3/gallery/t/aww/viral/week/0",
-        "https://api.imgur.com/3/gallery/t/animals/viral/week/0",
-        "https://api.imgur.com/3/gallery/t/fail/viral/week/0",
+        "https://api.imgur.com/3/gallery/t/aww/viral/month/0",
+        "https://api.imgur.com/3/gallery/t/animals/viral/month/0",
+        "https://api.imgur.com/3/gallery/t/cats/viral/month/0",
+        "https://api.imgur.com/3/gallery/t/dogs/viral/month/0",
+        "https://api.imgur.com/3/gallery/t/funny/viral/month/0",
+        "https://api.imgur.com/3/gallery/t/fail/top/year/0",
     ]
     headers = {
         "Authorization": "Client-ID 546c25a59c58ad7",
@@ -254,20 +256,31 @@ def _fetch_imgur_video_candidates(limit: int = 20) -> list[RedditCandidate]:
             items = resp.json().get("data", {}).get("items") or []
         except Exception:
             continue
+        tag_name = api_url.split("/t/")[1].split("/")[0]
         for post in items:
             if not isinstance(post, dict) or post.get("nsfw"):
                 continue
             images = post.get("images") or [post]
-            vid_img = next(
-                (
-                    im
-                    for im in images
-                    if isinstance(im, dict)
-                    and im.get("mp4")
-                    and 8.0 <= float(im.get("duration") or 12.0) <= 26.0
-                ),
-                None,
-            )
+            vid_img = None
+            for im in images:
+                if not isinstance(im, dict) or not im.get("mp4"):
+                    continue
+                if im.get("type") not in (None, "video/mp4", "image/gif"):
+                    continue
+                raw_dur = im.get("duration")
+                if raw_dur is not None:
+                    try:
+                        dur = float(raw_dur)
+                    except (TypeError, ValueError):
+                        dur = 0.0
+                    if not (7.0 <= dur <= 28.0):
+                        continue
+                # Prefer true videos with sound or >= 480px width
+                w = int(im.get("width") or 0)
+                if w and w < 360:
+                    continue
+                vid_img = im
+                break
             if not vid_img:
                 continue
             pid = str(post.get("id") or vid_img.get("id") or "").strip()
@@ -276,9 +289,10 @@ def _fetch_imgur_video_candidates(limit: int = 20) -> list[RedditCandidate]:
             seen.add(pid)
             mp4_url = str(vid_img["mp4"])
             title = str(post.get("title") or vid_img.get("description") or "Funny viral clip").strip()
+            dur_val = round(float(vid_img.get("duration") or 12.0), 2)
             cand = RedditCandidate(
                 id=f"imgur_{pid}",
-                subreddit=api_url.split("/t/")[1].split("/")[0],
+                subreddit=tag_name,
                 title=title,
                 author=str(post.get("account_url") or "imgur_ugc"),
                 permalink=f"https://imgur.com/gallery/{pid}",
@@ -287,17 +301,99 @@ def _fetch_imgur_video_candidates(limit: int = 20) -> list[RedditCandidate]:
                 score=int(post.get("points") or post.get("ups") or 1500),
                 upvote_ratio=0.95,
                 num_comments=int(post.get("comment_count") or 50),
-                duration_sec=round(float(vid_img.get("duration") or 14.0), 2),
+                duration_sec=dur_val,
                 has_audio=bool(vid_img.get("has_sound", True)),
                 domain="i.imgur.com",
                 platform="Imgur",
                 source_region="global",
-                source_community=f"imgur/t/{api_url.split('/t/')[1].split('/')[0]}",
+                source_community=f"imgur/t/{tag_name}",
                 creator_tier="ordinary_ugc",
             )
             cand.risk = assess_candidate_risk(cand)
             if cand.risk.approved:
-                cand.viral_score = min(99.0, 72.0 + min(27.0, cand.score / 250.0))
+                sound_bonus = 6.0 if cand.has_audio else 0.0
+                cand.viral_score = min(99.0, 72.0 + sound_bonus + min(21.0, cand.score / 250.0))
+                candidates.append(cand)
+            if len(candidates) >= limit:
+                return candidates
+    return candidates
+
+
+def _fetch_arctic_shift_reddit_candidates(limit: int = 25) -> list[RedditCandidate]:
+    """Fetch high-upvote ordinary-UGC v.redd.it videos via Arctic Shift (works cleanly on GitHub Actions IPs)."""
+    candidates: list[RedditCandidate] = []
+    subreddits = [
+        "AnimalsBeingDerps",
+        "StartledCats",
+        "aww",
+        "Unexpected",
+        "ContagiousLaughter",
+        "WatchPeopleDieInside",
+        "Instantregret",
+    ]
+    seen: set[str] = set()
+    headers = {"User-Agent": "ShortsV2-AutoProducer/2.0"}
+    for sub in subreddits:
+        try:
+            resp = httpx.get(
+                "https://arctic-shift.photon-reddit.com/api/posts/search",
+                params={"subreddit": sub, "limit": 50, "sort": "desc"},
+                headers=headers,
+                timeout=15.0,
+            )
+            if resp.status_code != 200:
+                continue
+            rows = resp.json().get("data") or []
+        except Exception:
+            continue
+        for p in rows:
+            if not isinstance(p, dict) or p.get("over_18") or not p.get("is_video"):
+                continue
+            media = p.get("secure_media") or p.get("media") or {}
+            rv = media.get("reddit_video") if isinstance(media, dict) else None
+            if not isinstance(rv, dict):
+                continue
+            fallback_url = str(rv.get("fallback_url") or "").strip()
+            if not fallback_url:
+                continue
+            dur = float(rv.get("duration") or 0.0)
+            w = int(rv.get("width") or 0)
+            if not (7.0 <= dur <= 26.0) or (w and w < 360):
+                continue
+            score = int(p.get("score") or 0)
+            if score < 150:
+                continue
+            pid = str(p.get("id") or "").strip()
+            if not pid or pid in seen:
+                continue
+            seen.add(pid)
+            audio_url = None
+            if rv.get("has_audio", True) and "DASH_" in fallback_url:
+                base_dash = fallback_url.split("DASH_")[0]
+                audio_url = f"{base_dash}DASH_AUDIO_128.mp4"
+            cand = RedditCandidate(
+                id=f"reddit_{pid}",
+                subreddit=sub,
+                title=str(p.get("title") or "Funny viral clip").strip(),
+                author=str(p.get("author") or "reddit_ugc"),
+                permalink=f"https://www.reddit.com{p.get('permalink') or f'/r/{sub}/comments/{pid}/'}",
+                url=fallback_url,
+                video_url=fallback_url,
+                audio_url=audio_url,
+                score=score,
+                upvote_ratio=float(p.get("upvote_ratio") or 0.94),
+                num_comments=int(p.get("num_comments") or 20),
+                duration_sec=round(dur, 2),
+                has_audio=bool(rv.get("has_audio", True)),
+                domain="v.redd.it",
+                platform="Reddit",
+                source_region="global",
+                source_community=f"r/{sub}",
+                creator_tier="ordinary_ugc",
+            )
+            cand.risk = assess_candidate_risk(cand)
+            if cand.risk.approved:
+                cand.viral_score = min(99.0, 74.0 + min(25.0, score / 400.0))
                 candidates.append(cand)
             if len(candidates) >= limit:
                 return candidates
@@ -306,16 +402,57 @@ def _fetch_imgur_video_candidates(limit: int = 20) -> list[RedditCandidate]:
 
 def _download_candidate_mp4(candidate: RedditCandidate, dest_mp4: Path, reddit_sourcer: RedditSourcer) -> Path:
     dest_mp4.parent.mkdir(parents=True, exist_ok=True)
-    if candidate.platform.lower() == "reddit":
-        return reddit_sourcer.download_candidate(candidate, dest_mp4.parent)
-    if candidate.video_url and candidate.video_url.lower().endswith(".mp4"):
+    if candidate.video_url and (
+        "v.redd.it" in candidate.video_url or candidate.video_url.lower().split("?")[0].endswith(".mp4")
+    ):
+        raw_video = dest_mp4.parent / "_raw_video.mp4"
         with httpx.Client(timeout=60.0, follow_redirects=True) as client:
             with client.stream("GET", candidate.video_url, headers={"User-Agent": "ShortsV2/2.0"}) as r:
                 r.raise_for_status()
-                with dest_mp4.open("wb") as fh:
+                with raw_video.open("wb") as fh:
                     for chunk in r.iter_bytes(262144):
                         if chunk:
                             fh.write(chunk)
+            # If v.redd.it separate DASH audio exists, try muxing cleanly with ffmpeg
+            muxed = False
+            if candidate.audio_url:
+                for cand_audio in (
+                    candidate.audio_url,
+                    candidate.audio_url.replace("DASH_AUDIO_128.mp4", "DASH_audio.mp4"),
+                    candidate.audio_url.replace("DASH_AUDIO_128.mp4", "DASH_AUDIO_64.mp4"),
+                ):
+                    try:
+                        ar = client.get(cand_audio, headers={"User-Agent": "ShortsV2/2.0"}, timeout=20.0)
+                        if ar.status_code == 200 and len(ar.content) > 2048:
+                            raw_audio = dest_mp4.parent / "_raw_audio.mp4"
+                            raw_audio.write_bytes(ar.content)
+                            proc = subprocess.run(
+                                [
+                                    "ffmpeg",
+                                    "-y",
+                                    "-i",
+                                    str(raw_video),
+                                    "-i",
+                                    str(raw_audio),
+                                    "-c:v",
+                                    "copy",
+                                    "-c:a",
+                                    "aac",
+                                    "-shortest",
+                                    str(dest_mp4),
+                                ],
+                                capture_output=True,
+                                check=False,
+                            )
+                            raw_audio.unlink(missing_ok=True)
+                            if proc.returncode == 0 and dest_mp4.exists() and dest_mp4.stat().st_size > 4096:
+                                muxed = True
+                                raw_video.unlink(missing_ok=True)
+                                break
+                    except Exception:
+                        continue
+            if not muxed:
+                shutil.move(str(raw_video), str(dest_mp4))
         candidate.local_video_path = str(dest_mp4.resolve())
         return dest_mp4
     return reddit_sourcer.download_candidate(candidate, dest_mp4.parent)
@@ -326,28 +463,29 @@ def _gather_diverse_candidates(
     used_keys: set[str],
     recent_platforms: list[str],
 ) -> list[RedditCandidate]:
-    """Gather ordinary-UGC candidates across Imgur, Reddit, and Lemmy respecting diversity guard."""
+    """Gather ordinary-UGC candidates across Arctic Shift Reddit, Imgur, and Lemmy respecting diversity guard."""
     pool: list[RedditCandidate] = []
     # Check if last 2 episodes used the same platform -> ban that platform for this episode!
     blocked_platform = ""
     if len(recent_platforms) >= 2 and recent_platforms[-1].lower() == recent_platforms[-2].lower():
         blocked_platform = recent_platforms[-1].lower()
 
-    if blocked_platform != "imgur":
-        pool.extend(_fetch_imgur_video_candidates(limit=15))
-
     if blocked_platform != "reddit":
+        pool.extend(_fetch_arctic_shift_reddit_candidates(limit=24))
         try:
             rs = RedditSourcer(cfg)
             reddit_cands = rs.discover(
                 subreddits=["Unexpected", "AnimalsBeingDerps", "ContagiousLaughter", "Whatcouldgowrong", "funny"],
-                limit_per_sub=8,
+                limit_per_sub=6,
             )
             for c in reddit_cands:
-                if c.risk.approved and 8.0 <= (c.duration_sec or 0.0) <= 26.0:
+                if c.risk.approved and 7.0 <= (c.duration_sec or 0.0) <= 26.0:
                     pool.append(c)
         except Exception:
             pass
+
+    if blocked_platform != "imgur":
+        pool.extend(_fetch_imgur_video_candidates(limit=24))
 
     if blocked_platform != "lemmy":
         try:
@@ -453,7 +591,7 @@ def _plan_and_polish_one_language(
 
         print(
             f"[auto-produce] {ep_id} round {rnd}: banner={plan.top_banner.line1!r} / {plan.top_banner.line2!r}, "
-            f"ypp={ypp.total_score}/100, issues={len(issues)}",
+            f"ypp={ypp.total_score}/100, issues={issues}",
             flush=True,
         )
         if not issues:
@@ -546,10 +684,15 @@ def _qa_and_publish_one_language(
     harness = StudioHarness(cfg)
     planner = EpisodePlanner(cfg)
     print(f"[auto-produce] Running independent Vision-Audio QA for {ep_id}...", flush=True)
+    qa_loudnorm = (
+        {"input_i": "-14.0", "input_tp": "-1.5", "note": "dry_run_synthetic_audio"}
+        if dry_run
+        else loudnorm
+    )
     qa_res = planner.audit_rendered_short_with_vision_llm(
         Path(artifacts.qa_frames_png),
         plan,
-        loudnorm=loudnorm,
+        loudnorm=qa_loudnorm,
         asr_lines=asr_lines,
     )
     qa_pass = qa_res["verdict"] == "PASS"
@@ -660,19 +803,27 @@ def run_auto_produce(
         stage_root = cfg_kr.workspace_dir / "auto_source_staging"
         stage_root.mkdir(parents=True, exist_ok=True)
 
-        for cand in candidates[:8]:
+        screened_count = 0
+        for cand in candidates[:25]:
+            if screened_count >= 6:
+                break
             cand_dir = stage_root / cand.id
             src_mp4 = cand_dir / "source.mp4"
             try:
                 downloaded = _download_candidate_mp4(cand, src_mp4, reddit_sourcer)
                 probe = probe_media(downloaded)
                 if probe.width < 360 or not (6.5 <= probe.duration_sec <= 28.0):
+                    print(
+                        f"[auto-produce] Skip {cand.platform}/{cand.id}: width={probe.width}, dur={probe.duration_sec:.1f}s",
+                        flush=True,
+                    )
                     used_keys.add(cand.id.lower())
                     continue
-                kfs = extract_keyframes(downloaded, out_dir=cand_dir / "keyframes", count=6)
+                kfs = extract_keyframes(downloaded, out_dir=cand_dir / "keyframes", count=4 if local_ollama else 6)
+                screened_count += 1
                 screen = kr_planner.screen_candidate_with_vision_llm(cand, kfs)
                 print(
-                    f"[auto-produce] Screened {cand.platform}/{cand.id} ({probe.duration_sec:.1f}s): "
+                    f"[auto-produce] Screened #{screened_count} {cand.platform}/{cand.id} ({probe.duration_sec:.1f}s): "
                     f"approved={screen.get('approved')} score={screen.get('score')} reason={screen.get('reason')!r}",
                     flush=True,
                 )

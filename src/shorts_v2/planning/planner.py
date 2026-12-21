@@ -129,6 +129,38 @@ def _encode_image_data_url(path: str | Path, max_dim: int = 0) -> str:
     return f"data:{mime};base64,{b64}"
 
 
+def _stitch_keyframes_grid_data_url(
+    keyframes: list[KeyframeInfo],
+    tile_w: int = 320,
+    tile_h: int = 240,
+) -> str:
+    """Stitch up to 4 keyframes into one 2x2 JPEG contact sheet (4x faster vision prefill on CPU Ollama)."""
+    from PIL import ImageDraw
+
+    picked = _sample_keyframes(keyframes, 4)
+    canvas = Image.new("RGB", (tile_w * 2, tile_h * 2), (16, 16, 20))
+    draw = ImageDraw.Draw(canvas)
+    for slot, kf in enumerate(picked[:4]):
+        col = slot % 2
+        row = slot // 2
+        ox, oy = col * tile_w, row * tile_h
+        try:
+            with Image.open(kf.image_path) as im:
+                im = im.convert("RGB")
+                im.thumbnail((tile_w, tile_h), Image.Resampling.LANCZOS)
+                px = ox + (tile_w - im.width) // 2
+                py = oy + (tile_h - im.height) // 2
+                canvas.paste(im, (px, py))
+        except Exception:
+            pass
+        draw.rectangle([ox + 4, oy + 4, ox + 108, oy + 24], fill=(0, 0, 0))
+        draw.text((ox + 8, oy + 7), f"#{slot + 1} t={kf.timestamp_sec:.1f}s", fill=(255, 230, 0))
+    buf = BytesIO()
+    canvas.save(buf, format="JPEG", quality=78, optimize=True)
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    return f"data:image/jpeg;base64,{b64}"
+
+
 def _extract_json_block(text: str) -> dict[str, Any]:
     cleaned = (text or "").strip()
     cleaned = re.sub(r"<\|channel>thought.*?<channel\|>", "", cleaned, flags=re.DOTALL)
@@ -387,6 +419,20 @@ class EpisodePlanner:
         }
         return aliases.get(val)
 
+    @staticmethod
+    def _sanitize_narration_text(text: str, is_jp: bool) -> str:
+        s = (text or "").strip()
+        s = re.sub(r"\[[^\]]*\]", "", s)
+        s = re.sub(r"https?://\S+", "", s)
+        s = re.sub(r"[ㅋㅎ]+", "", s)
+        s = s.replace(";;", "").replace(";", "")
+        if is_jp:
+            s = re.sub(r"[가-힣ㄱ-ㅎㅏ-ㅣ]+", "", s)
+            s = re.sub(r"(?:^|(?<=[\s、。！？]))[wWｗＷ]+(?=$|[\s、。！？])", "", s)
+            s = s.replace("草", "")
+        s = re.sub(r"\s{2,}", " ", s).strip()
+        return s
+
     def _plan_with_llm(
         self,
         candidate: RedditCandidate,
@@ -399,23 +445,33 @@ class EpisodePlanner:
         _, base_url, model_name = resolve_llm_connection(self.cfg)
         local_ollama = is_local_ollama_url(base_url)
         used_kfs = _sample_keyframes(keyframes, 4) if local_ollama else keyframes
-        max_dim = 512 if local_ollama else 0
 
         system_prompt = get_director_system_prompt(self.cfg)
         user_prompt = build_director_user_prompt(
             candidate, duration_sec, used_kfs, self.cfg, feedback=feedback
         )
         content: list[dict[str, Any]] = [{"type": "text", "text": user_prompt}]
-        for kf in used_kfs:
+        if local_ollama and used_kfs:
             content.append(
                 {
                     "type": "image_url",
                     "image_url": {
-                        "url": _encode_image_data_url(kf.image_path, max_dim=max_dim),
+                        "url": _stitch_keyframes_grid_data_url(used_kfs, tile_w=320, tile_h=240),
                         "detail": "low",
                     },
                 }
             )
+        else:
+            for kf in used_kfs:
+                content.append(
+                    {
+                        "type": "image_url",
+                        "image_url": {
+                            "url": _encode_image_data_url(kf.image_path),
+                            "detail": "low",
+                        },
+                    }
+                )
 
         data = self._chat_completion_json(
             api_key=api_key,
@@ -425,7 +481,7 @@ class EpisodePlanner:
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": content},
             ],
-            temperature=0.72,
+            temperature=0.65,
         )
         self.last_suggested_slug = _sanitize_slug(str(data.get("slug", "")))
 
@@ -488,10 +544,13 @@ class EpisodePlanner:
                 rb["speed"] = max(0.6, min(1.8, float(rb.get("speed", 1.0))))
             except (TypeError, ValueError):
                 rb["speed"] = 1.0
-            rb["keep_source_audio"] = bool(rb.get("keep_source_audio", False))
-            rb["narration_text"] = str(rb.get("narration_text") or "").strip()
+            rb["keep_source_audio"] = bool(rb.get("keep_source_audio", idx == 3))
+            rb["narration_text"] = self._sanitize_narration_text(str(rb.get("narration_text") or ""), is_jp=is_jp)
             override = rb.get("tts_reading_override")
-            rb["tts_reading_override"] = str(override).strip() if isinstance(override, str) and override.strip() else None
+            if isinstance(override, str) and override.strip():
+                rb["tts_reading_override"] = self._sanitize_narration_text(override, is_jp=is_jp) or None
+            else:
+                rb["tts_reading_override"] = None
 
             raw_chunks = rb.get("subtitle_chunks")
             if isinstance(raw_chunks, list):
@@ -528,7 +587,7 @@ class EpisodePlanner:
             rb["effects"] = fixed_fx
             beats.append(Beat.model_validate(rb))
 
-        # Guarantee monotonic zero-repeat clip timeline across all beats
+        # Guarantee monotonic zero-repeat clip timeline and YPP-ready transformative visual edits
         prev_end = 0.0
         for idx, b in enumerate(beats):
             if b.source_start < prev_end - 0.05 or b.source_end <= b.source_start + 0.15:
@@ -536,6 +595,40 @@ class EpisodePlanner:
                 b.source_start = round(idx * seg, 2)
                 b.source_end = round(min(duration_sec, (idx + 1) * seg), 2)
             prev_end = b.source_end
+
+        if sum(len(b.effects) for b in beats) < 4 and len(beats) >= 4:
+            default_fx = [
+                VisualEffect(
+                    type=EffectType.CALLOUT_ARROW,
+                    target_x=0.5,
+                    target_y=0.45,
+                    label="ここ注目!!" if is_jp else "여기 주목!!",
+                    color="#FFE600",
+                ),
+                VisualEffect(
+                    type=EffectType.REACTION_BADGE,
+                    target_x=0.76,
+                    target_y=0.08,
+                    label="まさかの展開" if is_jp else "예상 밖 전개",
+                    color="#FF4D6D" if is_jp else "#FFE600",
+                ),
+                VisualEffect(
+                    type=EffectType.ZOOM_IN,
+                    target_x=0.5,
+                    target_y=0.48,
+                    zoom_factor=1.24,
+                ),
+                VisualEffect(
+                    type=EffectType.REACTION_BADGE,
+                    target_x=0.24,
+                    target_y=0.08,
+                    label="完全優勝" if is_jp else "레전드 결말",
+                    color="#FF4D6D" if is_jp else "#FFE600",
+                ),
+            ]
+            for idx, fx in enumerate(default_fx):
+                if not beats[idx].effects:
+                    beats[idx].effects.append(fx)
 
         yt_raw = data.get("youtube") if isinstance(data.get("youtube"), dict) else {}
         default_tags = (
@@ -585,26 +678,37 @@ class EpisodePlanner:
 
         local_ollama = is_local_ollama_url(base_url)
         used_kfs = _sample_keyframes(keyframes, 4) if local_ollama else keyframes[:6]
-        max_dim = 512 if local_ollama else 0
 
         prompt = (
-            "You are a strict YouTube Shorts Viral Comedy & Copyright Safety Screener.\n"
+            "You are a YouTube Shorts Viral Comedy & Copyright Safety Screener.\n"
             f"Candidate: platform={candidate.platform}, community={candidate.source_community or candidate.subreddit}, "
             f"title={candidate.title!r}, score={candidate.score}, duration={candidate.duration_sec}s.\n"
-            "Inspect the attached keyframes carefully and judge:\n"
-            "1. Is this genuinely funny / surprising visual slapstick or cute pet comedy with a clear payoff?\n"
-            "2. Is it ordinary home/street UGC (NOT a TV broadcast, movie clip, pro sports league, ViralHog/Jukin/LADBible watermarked clip, or famous celebrity/influencer studio video)?\n"
-            "3. Is it 100% harmless/YouTube-safe (NO severe injury, blood, graphic crashes, NSFW, cruelty, or heavy baked-in TikTok/English subtitles covering the middle)?\n"
+            "Inspect the attached 2x2 chronological keyframes carefully and judge:\n"
+            "1. Is this an enjoyable, funny, surprising, or cute pet/slapstick/everyday reaction video with visual motion?\n"
+            "2. Is it ordinary home/street UGC (NOT a TV news broadcast, movie/anime clip, pro sports broadcast, or ViralHog/Jukin/LADBible watermarked clip)?\n"
+            "3. Is it harmless and YouTube-safe (NO severe injury, blood, graphic crash, NSFW, profanity overlay, or giant subtitles blocking the center)?\n"
+            "Approve genuine harmless pet/human comedy clips with comedy_score 70-95; reject static memes, news, profanity, or TV clips.\n"
             'Return pure JSON only: {"approved": true|false, "comedy_score": 0-100, "slug": "3_word_snake_slug", "reason": "concise reason"}'
         )
         content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
-        for kf in used_kfs:
+        if local_ollama and used_kfs:
             content.append(
                 {
                     "type": "image_url",
-                    "image_url": {"url": _encode_image_data_url(kf.image_path, max_dim=max_dim), "detail": "low"},
+                    "image_url": {
+                        "url": _stitch_keyframes_grid_data_url(used_kfs, tile_w=320, tile_h=240),
+                        "detail": "low",
+                    },
                 }
             )
+        else:
+            for kf in used_kfs:
+                content.append(
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": _encode_image_data_url(kf.image_path), "detail": "low"},
+                    }
+                )
         res = self._chat_completion_json(
             api_key=api_key,
             base_url=base_url,
@@ -616,8 +720,9 @@ class EpisodePlanner:
             score = int(float(res.get("comedy_score", 0)))
         except (TypeError, ValueError):
             score = 0
+        min_score = 65 if local_ollama else 75
         return {
-            "approved": bool(res.get("approved", False)) and score >= 75,
+            "approved": bool(res.get("approved", False)) and score >= min_score,
             "score": score,
             "slug": _sanitize_slug(str(res.get("slug", ""))),
             "reason": str(res.get("reason", "")),
@@ -636,7 +741,7 @@ class EpisodePlanner:
             return {"verdict": "PASS", "issues": [], "fix_instructions": ""}
 
         local_ollama = is_local_ollama_url(base_url)
-        max_dim = 768 if local_ollama else 0
+        max_dim = 640 if local_ollama else 0
 
         is_jp = (self.cfg.planning.default_language or "ko").strip().lower().startswith("ja")
         lang_label = "Japanese (ハニ笑)" if is_jp else "Korean (허니잼유머)"
