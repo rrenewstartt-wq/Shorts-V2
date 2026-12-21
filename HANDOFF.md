@@ -70,12 +70,12 @@
   - **2026-12-21 기준 업로드 현황 (`EP01~EP24` 48/48 전원 `UPLOADED`!)**:
     - 한국판(`허니잼유머`): `EP01~EP18` 공개 완료 + **`EP19~EP24`**(`12/21 19:00` ~ `12/24 07:30`) 전원 예약 완료 → 다음 빈 슬롯 **`12/24 19:00` (`EP25`부터)**
     - 일본어판(`ハニ笑`): `EP01~EP15` 공개 완료 + **`EP16~EP24`**(`12/21 19:00` ~ `12/25 19:00`) 전원 예약 완료 → 다음 빈 슬롯 **`12/26 07:30` (`EP25`부터)**
-- **24/7 무인 클라우드 완전 자동화 (제작 + 업로드 + 고정 댓글)**:
-  - **자동 제작 + 예약 워크플로우**: `.github/workflows/auto-produce-and-upload.yml` (`매일 11:00 & 15:00 KST`, `shorts-v2 auto-produce --count 1 --max-buffer-days 5 --upload-youtube`) — 버퍼가 5일 미만일 때 신규 일반 UGC 소싱 → 한·일 독립 Vision LLM 대본 → Drive `_voice_anchors`(`1y6_LaPtHP3MJv8eKo1q7pTG7WDtx-r1p`) 기반 VoxCPM2 48kHz 실음성 → 1080×1920 렌더링 → 독립 Vision-Audio QA → Drive 출하 → YouTube `07:30`/`19:00` 예약 업로드까지 무인 실행.
+- **24/7 무인 클라우드 완전 자동화 (₩0원 · 외부 LLM API 키 0개 · YouTube/Drive OAuth 전용)**:
+  - **자동 제작 + 예약 워크플로우**: `.github/workflows/auto-produce-and-upload.yml` (`매일 11:00 & 15:00 KST`, `shorts-v2 auto-produce --count 1 --max-buffer-days 5 --upload-youtube`) — 버퍼가 5일 미만일 때 GitHub Actions 서버 내부 **무료 로컬 Vision LLM (`Ollama gemma3:4b`, ₩0)** 으로 Arctic Shift Reddit / Imgur / Lemmy 일반 UGC 소싱 → 2×2 비전 스크리닝 → 한·일 독립 대본 & YPP 정제 → Ollama RAM 해제 → Drive `_voice_anchors`(`1y6_LaPtHP3MJv8eKo1q7pTG7WDtx-r1p`) 기반 VoxCPM2 48kHz 실음성 → 1080×1920 렌더링 → 독립 Vision-Audio QA → Google Drive OAuth 출하 → YouTube OAuth `07:30`/`19:00` 예약 업로드까지 완전 무인 실행.
   - **업로드 & 고정 댓글 워크플로우**: `.github/workflows/youtube-auto-upload.yml` (`17:30` 대기열 업로드, `07:35`/`19:05` 공개 후 고정 댓글 자동 등록).
-- **필요 GitHub Secrets (총 6종 필수 + 1종 선택)**:
-  - YouTube 4종(등록 완료): `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_KR_REFRESH_TOKEN`, `YOUTUBE_JP_REFRESH_TOKEN`
-  - 클라우드 무인 실행 추가 2종: `GDRIVE_REFRESH_TOKEN` (Drive REST API), `LLM_API_KEY` (Google Gemini API 키 `AIza...` 자동 라우팅 또는 OpenAI 키)
+- **필요 GitHub Secrets (5종 OAuth 전용 — 외부 LLM API 키 불필요!)**:
+  - YouTube OAuth 4종(등록 완료): `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_KR_REFRESH_TOKEN`, `YOUTUBE_JP_REFRESH_TOKEN`
+  - Google Drive OAuth(등록 완료): `GDRIVE_CLIENT_ID`, `GDRIVE_CLIENT_SECRET`, `GDRIVE_REFRESH_TOKEN`
   - 선택: `TYPESAFE_API_KEY` (추가 시 GitHub Actions에서도 5단계 live Jev 95+ 게이트 작동)
 - **주요 CLI 명령어**:
   - `bash scripts/auto_produce_daily.sh 1 5.0` — 신규 한·일 1쌍 자동 제작 + Drive 출하 + YouTube 예약
@@ -87,6 +87,6 @@
 
 ## 4. 새 채팅창 환경 체크리스트
 1. 레포 위치: `/home/antigravity/rrenewstartt-wq/Shorts-V2`
-2. 의존성·테스트 확인: `pip install -e .` / `pytest -q` (현재 **49 passed**)
+2. 의존성·테스트 확인: `pip install -e .` / `pytest -q` (현재 **51 passed**)
 3. 드라이브·업로드 대기열 확인: `shorts-v2 youtube status --verify-channels`
 4. 보이스 프로파일·앵커 자동 복구: `_voice_anchors` (`1y6_LaPtHP3MJv8eKo1q7pTG7WDtx-r1p`)에서 자동 다운로드 지원.

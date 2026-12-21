@@ -525,6 +525,7 @@ def _plan_and_polish_one_language(
     ep_id: str,
     cfg: AppConfig,
     use_live_jev: bool,
+    scene_summary: str = "",
 ) -> tuple[Path, EpisodePlan, list[str]]:
     """Stage 1 (Vision LLM active): Plan & polish a single KR or JP 4-beat zero-repeat episode."""
     is_jp = (cfg.planning.default_language or "ko").strip().lower().startswith("ja")
@@ -546,7 +547,12 @@ def _plan_and_polish_one_language(
     planner = EpisodePlanner(cfg)
     auditor = YppAuditor(cfg)
     notes: list[str] = []
-    feedback = ""
+    base_context = (
+        f"[Verified Scene Summary — describe ONLY what is actually shown here, never invent unrelated objects/animals]\n{scene_summary.strip()}"
+        if scene_summary.strip()
+        else ""
+    )
+    feedback = base_context
     plan: EpisodePlan | None = None
 
     # Strictly capped max-3-round planning + YPP + Jev/JP-script polish loop
@@ -563,8 +569,9 @@ def _plan_and_polish_one_language(
         (ep_dir / "ypp_report.md").write_text(render_audit_markdown(ypp), encoding="utf-8")
 
         issues: list[str] = []
+        ypp_failures = [f"{c.name}: {c.detail}" for c in ypp.checks if not c.passed]
         if not ypp.passed or ypp.total_score < 85:
-            issues.append(f"YPP audit {ypp.total_score}/100: {'; '.join(ypp.failures[:3])}")
+            issues.append(f"YPP audit {ypp.total_score}/100: {'; '.join(ypp_failures[:3])}")
 
         # Gate 1A & 1B (live Jev if TYPESAFE_API_KEY configured, else offline heuristic)
         try:
@@ -583,9 +590,9 @@ def _plan_and_polish_one_language(
 
         if is_jp:
             try:
-                jp_pre = harness.run_japanese_native_qa(ep_dir, offline_eval=not use_live_jev, run_asr=False)
-                if jp_pre.lint_issues:
-                    issues.append("JP lint issues: " + "; ".join(jp_pre.lint_issues[:4]))
+                jp_pre = harness.run_japanese_native_qa(ep_dir, offline_eval=not use_live_jev, verify_audio_asr=False)
+                if jp_pre.deterministic_lint_issues:
+                    issues.append("JP lint issues: " + "; ".join(jp_pre.deterministic_lint_issues[:4]))
             except Exception as exc:
                 notes.append(f"jp_pre_warn:{exc}")
 
@@ -596,7 +603,8 @@ def _plan_and_polish_one_language(
         )
         if not issues:
             break
-        feedback = f"Round {rnd} issues to fix:\n- " + "\n- ".join(issues)
+        parts = [p for p in (base_context, f"Round {rnd} issues to fix:\n- " + "\n- ".join(issues)) if p]
+        feedback = "\n\n".join(parts)
 
     assert plan is not None
     harness.signoff_division(ep_dir, "03_hook_lab", agent_id=f"auto_hook_{ep_id}")
@@ -619,11 +627,9 @@ def _synthesize_one_language(
     harness = StudioHarness(cfg)
     print(f"[auto-produce] Synthesizing voice for {ep_id} (dry_run={dry_run})...", flush=True)
     if dry_run:
-        from shorts_v2.voice.engine import VoiceSynthesizer
+        from shorts_v2.voice.engine import synthesize_episode_narration
 
-        cfg_dry = cfg.model_copy(deep=True)
-        cfg_dry.voice.backend = "dry_run"
-        VoiceSynthesizer(cfg_dry).synthesize_episode(plan, ep_dir)
+        synthesize_episode_narration(plan, ep_dir, cfg, backend_override="dry_run")
     else:
         synth_anchored_episode(ep_dir, cfg, wrapper=vox_wrapper)
         plan = harness._load_plan(ep_dir)
@@ -660,8 +666,11 @@ def _render_and_asr_one_language(
     asr_lines: list[dict[str, Any]] = []
     if is_jp and not dry_run:
         try:
-            jp_full = harness.run_japanese_native_qa(ep_dir, offline_eval=not use_live_jev, run_asr=True)
-            asr_lines = list(jp_full.asr_beat_diffs or [])
+            jp_full = harness.run_japanese_native_qa(ep_dir, offline_eval=not use_live_jev, verify_audio_asr=True)
+            asr_lines = [
+                c.model_dump() if hasattr(c, "model_dump") else dict(c)
+                for c in (jp_full.beat_asr_checks or [])
+            ]
         except Exception as exc:
             notes.append(f"jp_qa_warn:{exc}")
 
@@ -707,7 +716,7 @@ def _qa_and_publish_one_language(
 
     harness.record_independent_watch_qa(
         ep_dir,
-        agent_id=f"qa_independent_{ep_id}",
+        qa_agent_id=f"qa_independent_{ep_id}",
         notes=qa_notes,
     )
     harness.signoff_division(ep_dir, "09_release_desk", agent_id=f"auto_release_{ep_id}")
@@ -840,12 +849,13 @@ def run_auto_produce(
             jp_ep_id = f"ep{next_ep_num:02d}_jp_{slug}"
 
             # Stage 1: Plan & polish KR + JP while Vision LLM is warm, then unload local Ollama RAM!
+            scene_summary = str(screen.get("reason") or "").strip()
             try:
                 kr_dir, kr_plan, kr_notes = _plan_and_polish_one_language(
-                    cand, downloaded, kr_ep_id, cfg_kr, use_live_jev
+                    cand, downloaded, kr_ep_id, cfg_kr, use_live_jev, scene_summary=scene_summary
                 )
                 jp_dir, jp_plan, jp_notes = _plan_and_polish_one_language(
-                    cand, downloaded, jp_ep_id, cfg_jp, use_live_jev
+                    cand, downloaded, jp_ep_id, cfg_jp, use_live_jev, scene_summary=scene_summary
                 )
             except Exception as exc:
                 print(f"[auto-produce] Planning failed for {cand.id}: {exc}", flush=True)
