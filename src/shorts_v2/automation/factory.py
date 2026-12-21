@@ -17,6 +17,7 @@ Runs unattended in GitHub Actions (or locally):
 
 from __future__ import annotations
 
+import gc
 import json
 import os
 import re
@@ -32,8 +33,14 @@ from pydantic import BaseModel, Field
 
 from shorts_v2.config import AppConfig, load_config
 from shorts_v2.harness.runner import StudioHarness
-from shorts_v2.models import RedditCandidate
-from shorts_v2.planning.planner import EpisodePlanner, _sanitize_slug, resolve_llm_connection
+from shorts_v2.models import EpisodePlan, RedditCandidate
+from shorts_v2.planning.planner import (
+    EpisodePlanner,
+    _sanitize_slug,
+    is_local_ollama_url,
+    resolve_llm_connection,
+    unload_local_ollama_model,
+)
 from shorts_v2.render.composer import ShortsComposer
 from shorts_v2.sourcing.global_communities import GlobalCommunitySourcer
 from shorts_v2.sourcing.reddit import RedditSourcer
@@ -374,16 +381,14 @@ def _gather_diverse_candidates(
     return deduped
 
 
-def _produce_one_language(
+def _plan_and_polish_one_language(
     candidate: RedditCandidate,
     source_mp4: Path,
     ep_id: str,
     cfg: AppConfig,
-    vox_wrapper: object | None,
     use_live_jev: bool,
-    dry_run: bool,
-) -> tuple[Path, bool, list[str], str]:
-    """Produce, voice-clone, render, QA, and Drive-publish one language edition (KR or JP)."""
+) -> tuple[Path, EpisodePlan, list[str]]:
+    """Stage 1 (Vision LLM active): Plan & polish a single KR or JP 4-beat zero-repeat episode."""
     is_jp = (cfg.planning.default_language or "ko").strip().lower().startswith("ja")
     ep_dir = (cfg.workspace_dir / "episodes" / ep_id).resolve()
     ep_dir.mkdir(parents=True, exist_ok=True)
@@ -404,10 +409,11 @@ def _produce_one_language(
     auditor = YppAuditor(cfg)
     notes: list[str] = []
     feedback = ""
-    plan = None
+    plan: EpisodePlan | None = None
 
     # Strictly capped max-3-round planning + YPP + Jev/JP-script polish loop
     for rnd in range(1, MAX_GATE_RETRIES + 1):
+        print(f"[auto-produce] Planning {ep_id} (round {rnd}/{MAX_GATE_RETRIES})...", flush=True)
         plan = planner.create_plan(
             cand_copy,
             ep_dir,
@@ -445,6 +451,11 @@ def _produce_one_language(
             except Exception as exc:
                 notes.append(f"jp_pre_warn:{exc}")
 
+        print(
+            f"[auto-produce] {ep_id} round {rnd}: banner={plan.top_banner.line1!r} / {plan.top_banner.line2!r}, "
+            f"ypp={ypp.total_score}/100, issues={len(issues)}",
+            flush=True,
+        )
         if not issues:
             break
         feedback = f"Round {rnd} issues to fix:\n- " + "\n- ".join(issues)
@@ -453,8 +464,22 @@ def _produce_one_language(
     harness.signoff_division(ep_dir, "03_hook_lab", agent_id=f"auto_hook_{ep_id}")
     harness.signoff_division(ep_dir, "04_comedy_script", agent_id=f"auto_script_{ep_id}")
     harness.signoff_division(ep_dir, "05_ypp_compliance", agent_id=f"auto_ypp_{ep_id}")
+    return ep_dir, plan, notes
 
-    # Real 48kHz anchored VoxCPM2 voice cloning (reuses shared low-RAM model!)
+
+def _synthesize_one_language(
+    ep_dir: Path,
+    ep_id: str,
+    plan: EpisodePlan,
+    cfg: AppConfig,
+    vox_wrapper: object | None,
+    use_live_jev: bool,
+    dry_run: bool,
+    notes: list[str],
+) -> EpisodePlan:
+    """Stage 2 (VoxCPM2 active, Ollama unloaded): Real 48kHz anchored voice cloning."""
+    harness = StudioHarness(cfg)
+    print(f"[auto-produce] Synthesizing voice for {ep_id} (dry_run={dry_run})...", flush=True)
     if dry_run:
         from shorts_v2.voice.engine import VoiceSynthesizer
 
@@ -470,8 +495,22 @@ def _produce_one_language(
         harness.run_voice_gate(ep_dir, offline_eval=not use_live_jev)
     except Exception as exc:
         notes.append(f"voice_gate_warn:{exc}")
+    return plan
 
-    # Render 1080x1920@30fps MP4 + contact sheet + upload_pack.md + SRT
+
+def _render_and_asr_one_language(
+    ep_dir: Path,
+    ep_id: str,
+    plan: EpisodePlan,
+    cfg: AppConfig,
+    use_live_jev: bool,
+    dry_run: bool,
+    notes: list[str],
+) -> tuple[Any, dict[str, Any], list[dict[str, Any]]]:
+    """Stage 3 (VoxCPM2 unloaded): Render 1080x1920@30fps MP4, measure loudnorm, and run JP Whisper ASR."""
+    is_jp = (cfg.planning.default_language or "ko").strip().lower().startswith("ja")
+    harness = StudioHarness(cfg)
+    print(f"[auto-produce] Rendering {ep_id}...", flush=True)
     artifacts = ShortsComposer(cfg).compose(plan, ep_dir)
     harness.signoff_division(ep_dir, "07_visual_direction", agent_id=f"auto_visual_{ep_id}")
 
@@ -488,8 +527,25 @@ def _produce_one_language(
         except Exception as exc:
             notes.append(f"jp_qa_warn:{exc}")
 
-    # Independent Multimodal Vision-Audio QA
     loudnorm = _measure_loudnorm(Path(artifacts.output_mp4))
+    return artifacts, loudnorm, asr_lines
+
+
+def _qa_and_publish_one_language(
+    ep_dir: Path,
+    ep_id: str,
+    plan: EpisodePlan,
+    artifacts: Any,
+    loudnorm: dict[str, Any],
+    asr_lines: list[dict[str, Any]],
+    cfg: AppConfig,
+    dry_run: bool,
+    notes: list[str],
+) -> tuple[bool, str]:
+    """Stage 4 (Vision LLM QA + Drive publish): Independent Vision-Audio QA and zero-duplicate Drive upload."""
+    harness = StudioHarness(cfg)
+    planner = EpisodePlanner(cfg)
+    print(f"[auto-produce] Running independent Vision-Audio QA for {ep_id}...", flush=True)
     qa_res = planner.audit_rendered_short_with_vision_llm(
         Path(artifacts.qa_frames_png),
         plan,
@@ -502,8 +558,9 @@ def _produce_one_language(
         f"LUFS={loudnorm.get('input_i')}, TP={loudnorm.get('input_tp')}, issues={qa_res['issues']}"
     )
     notes.append(qa_notes)
+    print(f"[auto-produce] {ep_id} QA verdict: {qa_res['verdict']} ({qa_res['issues']})", flush=True)
     if not qa_pass:
-        return ep_dir, False, notes, ""
+        return False, ""
 
     harness.record_independent_watch_qa(
         ep_dir,
@@ -521,7 +578,7 @@ def _produce_one_language(
         notes.append(f"council_warn:{exc}")
 
     receipt = harness.publish_drive(ep_dir, dry_run=dry_run, release_agent_id=f"auto_release_{ep_id}")
-    return ep_dir, True, notes, str(receipt.get("folder_id", ""))
+    return True, str(receipt.get("folder_id", ""))
 
 
 def run_auto_produce(
@@ -569,17 +626,17 @@ def run_auto_produce(
     recent_platforms: list[str] = list(history.get("recent_platforms") or [])
 
     use_live_jev = bool(os.getenv("TYPESAFE_API_KEY", "").strip())
-    api_key, _, _ = resolve_llm_connection(cfg_kr)
+    api_key, llm_base_url, llm_model = resolve_llm_connection(cfg_kr)
+    local_ollama = is_local_ollama_url(llm_base_url)
+    print(
+        f"[auto-produce] Next episode=EP{next_ep_num:02d}, LLM={llm_model} @ {llm_base_url} "
+        f"(local_ollama={local_ollama}, dry_run={dry_run})",
+        flush=True,
+    )
     if not api_key and not dry_run:
         raise RuntimeError(
-            "무인 자동 제작에는 멀티모달 Vision LLM API 키(`LLM_API_KEY` 또는 `GEMINI_API_KEY`)가 필요합니다."
+            "무인 자동 제작에는 Vision LLM 연결(로컬 Ollama `LLM_BASE_URL=http://127.0.0.1:11434/v1` 또는 외부 `LLM_API_KEY`)이 필요합니다."
         )
-
-    # Pre-load VoxCPM2 once for the entire run (huge speedup + avoids double RAM peak)
-    vox_wrapper = None
-    if not dry_run:
-        resolve_voice_anchors(cfg_kr)
-        vox_wrapper = load_voxcpm2_cpu_low_ram(cfg_kr.voice.model_id)
 
     reddit_sourcer = RedditSourcer(cfg_kr)
     kr_planner = EpisodePlanner(cfg_kr)
@@ -587,6 +644,7 @@ def run_auto_produce(
 
     for _ in range(max(1, count)):
         candidates = _gather_diverse_candidates(cfg_kr, used_keys=used_keys, recent_platforms=recent_platforms)
+        print(f"[auto-produce] Discovered {len(candidates)} diverse ordinary-UGC candidates", flush=True)
         if not candidates:
             results.append(
                 AutoProduceResult(
@@ -613,31 +671,84 @@ def run_auto_produce(
                     continue
                 kfs = extract_keyframes(downloaded, out_dir=cand_dir / "keyframes", count=6)
                 screen = kr_planner.screen_candidate_with_vision_llm(cand, kfs)
+                print(
+                    f"[auto-produce] Screened {cand.platform}/{cand.id} ({probe.duration_sec:.1f}s): "
+                    f"approved={screen.get('approved')} score={screen.get('score')} reason={screen.get('reason')!r}",
+                    flush=True,
+                )
                 if not screen.get("approved"):
                     used_keys.add(cand.id.lower())
                     continue
                 slug = _sanitize_slug(screen.get("slug") or cand.title, fallback="viral_clip")
-            except Exception:
+            except Exception as exc:
+                print(f"[auto-produce] Candidate {cand.id} skipped ({exc})", flush=True)
                 used_keys.add(cand.id.lower())
                 continue
 
             kr_ep_id = f"ep{next_ep_num:02d}_{slug}"
             jp_ep_id = f"ep{next_ep_num:02d}_jp_{slug}"
 
-            kr_dir, kr_ok, kr_notes, kr_fid = _produce_one_language(
-                cand, downloaded, kr_ep_id, cfg_kr, vox_wrapper, use_live_jev, dry_run
-            )
-            if not kr_ok:
+            # Stage 1: Plan & polish KR + JP while Vision LLM is warm, then unload local Ollama RAM!
+            try:
+                kr_dir, kr_plan, kr_notes = _plan_and_polish_one_language(
+                    cand, downloaded, kr_ep_id, cfg_kr, use_live_jev
+                )
+                jp_dir, jp_plan, jp_notes = _plan_and_polish_one_language(
+                    cand, downloaded, jp_ep_id, cfg_jp, use_live_jev
+                )
+            except Exception as exc:
+                print(f"[auto-produce] Planning failed for {cand.id}: {exc}", flush=True)
                 used_keys.add(cand.id.lower())
                 continue
+            finally:
+                if local_ollama:
+                    unload_local_ollama_model(llm_base_url, llm_model)
 
-            jp_dir, jp_ok, jp_notes, jp_fid = _produce_one_language(
-                cand, downloaded, jp_ep_id, cfg_jp, vox_wrapper, use_live_jev, dry_run
+            # Stage 2: Load VoxCPM2 once with Ollama unloaded, synth KR + JP, then immediately free RAM!
+            vox_wrapper = None
+            try:
+                if not dry_run:
+                    resolve_voice_anchors(cfg_kr)
+                    vox_wrapper = load_voxcpm2_cpu_low_ram(cfg_kr.voice.model_id)
+                kr_plan = _synthesize_one_language(
+                    kr_dir, kr_ep_id, kr_plan, cfg_kr, vox_wrapper, use_live_jev, dry_run, kr_notes
+                )
+                jp_plan = _synthesize_one_language(
+                    jp_dir, jp_ep_id, jp_plan, cfg_jp, vox_wrapper, use_live_jev, dry_run, jp_notes
+                )
+            finally:
+                if vox_wrapper is not None:
+                    del vox_wrapper
+                    gc.collect()
+
+            # Stage 3: Render 1080x1920@30fps MP4s + Loudnorm + JP Whisper ASR
+            kr_artifacts, kr_loudnorm, kr_asr = _render_and_asr_one_language(
+                kr_dir, kr_ep_id, kr_plan, cfg_kr, use_live_jev, dry_run, kr_notes
             )
-            if not jp_ok:
-                used_keys.add(cand.id.lower())
-                continue
+            jp_artifacts, jp_loudnorm, jp_asr = _render_and_asr_one_language(
+                jp_dir, jp_ep_id, jp_plan, cfg_jp, use_live_jev, dry_run, jp_notes
+            )
+            gc.collect()
 
+            # Stage 4: Independent Vision-Audio QA & Drive Publish (then unload Ollama again)
+            try:
+                kr_ok, kr_fid = _qa_and_publish_one_language(
+                    kr_dir, kr_ep_id, kr_plan, kr_artifacts, kr_loudnorm, kr_asr, cfg_kr, dry_run, kr_notes
+                )
+                if not kr_ok:
+                    used_keys.add(cand.id.lower())
+                    continue
+                jp_ok, jp_fid = _qa_and_publish_one_language(
+                    jp_dir, jp_ep_id, jp_plan, jp_artifacts, jp_loudnorm, jp_asr, cfg_jp, dry_run, jp_notes
+                )
+                if not jp_ok:
+                    used_keys.add(cand.id.lower())
+                    continue
+            finally:
+                if local_ollama:
+                    unload_local_ollama_model(llm_base_url, llm_model)
+
+            # Stage 5: Schedule paired KR + JP onto YouTube (`07:30` / `19:00 +09:00`) + Drive ledger sync
             kr_yt_url = jp_yt_url = kr_pub = jp_pub = ""
             if upload_youtube:
                 uploader = YouTubeResumableUploader(cfg_kr)

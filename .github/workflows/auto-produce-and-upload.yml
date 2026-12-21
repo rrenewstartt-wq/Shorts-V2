@@ -26,6 +26,11 @@ on:
         required: true
         default: true
         type: boolean
+      ollama_model:
+        description: "Built-in free local Vision LLM model inside GitHub Actions (₩0, no external API key)"
+        required: false
+        default: "gemma3:4b"
+        type: string
 
 concurrency:
   group: shorts-v2-auto-produce
@@ -37,7 +42,7 @@ permissions:
 jobs:
   auto-produce-and-schedule:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     env:
       SHORTS_V2_DRIVE_BACKEND: api
       YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
@@ -47,34 +52,31 @@ jobs:
       GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
       GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
       GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
-      LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
-      LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
-      LLM_MODEL: ${{ secrets.LLM_MODEL }}
       TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
+      LLM_API_KEY: ollama
+      LLM_BASE_URL: http://127.0.0.1:11434/v1
+      LLM_MODEL: ${{ github.event.inputs.ollama_model || 'gemma3:4b' }}
+      OLLAMA_MODELS: /home/runner/.ollama/models
+      OLLAMA_KEEP_ALIVE: 2m
+      OLLAMA_NUM_PARALLEL: "1"
       HF_HOME: /home/runner/.cache/huggingface
     steps:
       - name: Checkout Shorts-V2
         uses: actions/checkout@v4
 
-      - name: Verify required GitHub Secrets
+      - name: Verify required GitHub Secrets (zero external LLM key needed)
         run: |
           missing=""
-          for var in YOUTUBE_CLIENT_ID YOUTUBE_CLIENT_SECRET YOUTUBE_KR_REFRESH_TOKEN YOUTUBE_JP_REFRESH_TOKEN GDRIVE_REFRESH_TOKEN LLM_API_KEY; do
+          for var in YOUTUBE_CLIENT_ID YOUTUBE_CLIENT_SECRET YOUTUBE_KR_REFRESH_TOKEN YOUTUBE_JP_REFRESH_TOKEN GDRIVE_REFRESH_TOKEN; do
             if [ -z "${!var:-}" ]; then
               missing="$missing $var"
             fi
           done
           if [ -n "$missing" ]; then
             echo "::error::Missing required GitHub Actions secrets:$missing"
-            echo "Add these secrets in Repository Settings -> Secrets and variables -> Actions."
             exit 1
           fi
-          echo "All 6 required secrets (YouTube x4 + GDrive + LLM_API_KEY) are present."
-
-      - name: Install system media & CJK font dependencies (ffmpeg + Noto Sans CJK)
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg fonts-noto-cjk libsndfile1
+          echo "All 5 required secrets (YouTube x4 + GDrive) are present. Using 100% free local Vision LLM ($LLM_MODEL)."
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -82,19 +84,94 @@ jobs:
           python-version: "3.12"
           cache: "pip"
 
+      - name: Fast Buffer Pre-Check (skip heavy downloads when >= max_buffer_days already scheduled)
+        id: precheck
+        run: |
+          MAX_BUF="5.0"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            MAX_BUF="${{ inputs.max_buffer_days }}"
+          fi
+          pip install -q httpx pydantic pyyaml
+          PYTHONPATH=src python3 - "$MAX_BUF" <<'PY'
+          import os, sys
+          from datetime import datetime, timezone
+          from pathlib import Path
+          from shorts_v2.config import load_config
+          from shorts_v2.youtube.ledger import pull_ledger_from_drive
+
+          max_buf = float(sys.argv[1])
+          cfg = load_config("config/default.yaml")
+          ledger = pull_ledger_from_drive(Path("workspace/youtube_upload_ledger.json"), cfg.youtube.kr_drive_root_folder_id)
+          now = datetime.now(timezone.utc)
+          max_dt = {"kr": None, "jp": None}
+          for rec in ledger.records:
+              if rec.channel not in max_dt or not rec.publish_at:
+                  continue
+              try:
+                  dt = datetime.fromisoformat(rec.publish_at.replace("Z", "+00:00")).astimezone(timezone.utc)
+              except ValueError:
+                  continue
+              if max_dt[rec.channel] is None or dt > max_dt[rec.channel]:
+                  max_dt[rec.channel] = dt
+          kr_d = round(max(0.0, (max_dt["kr"] - now).total_seconds() / 86400.0), 2) if max_dt["kr"] else 0.0
+          jp_d = round(max(0.0, (max_dt["jp"] - now).total_seconds() / 86400.0), 2) if max_dt["jp"] else 0.0
+          min_d = min(kr_d, jp_d)
+          needs = (max_buf <= 0) or (min_d < max_buf)
+          print(f"Buffer check: KR={kr_d}d, JP={jp_d}d, min={min_d}d, threshold={max_buf}d -> needs_production={needs}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"needs_production={'true' if needs else 'false'}\n")
+          PY
+
+      - name: Free runner disk space for local Vision LLM + VoxCPM2
+        if: steps.precheck.outputs.needs_production == 'true'
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost || true
+          df -h /
+
+      - name: Install system media & CJK font dependencies (ffmpeg + Noto Sans CJK)
+        if: steps.precheck.outputs.needs_production == 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-cjk libsndfile1 zstd
+
+      - name: Cache local Ollama Vision LLM weights (₩0, Apache/open weights)
+        if: steps.precheck.outputs.needs_production == 'true'
+        uses: actions/cache@v4
+        with:
+          path: /home/runner/.ollama/models
+          key: ollama-vision-${{ env.LLM_MODEL }}-v1
+
+      - name: Install & start local Ollama Vision LLM server (₩0, zero API key)
+        if: steps.precheck.outputs.needs_production == 'true'
+        run: |
+          curl -fsSL https://ollama.com/install.sh | sh
+          mkdir -p "$OLLAMA_MODELS"
+          nohup ollama serve </dev/null >/tmp/ollama.log 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:11434/api/tags >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          ollama pull "$LLM_MODEL"
+          ollama list
+
       - name: Cache HuggingFace VoxCPM2 & Whisper models
+        if: steps.precheck.outputs.needs_production == 'true'
         uses: actions/cache@v4
         with:
           path: /home/runner/.cache/huggingface
           key: hf-voxcpm2-whisper-v1
 
       - name: Install CPU-only PyTorch & Shorts-V2 with VoxCPM2
+        if: steps.precheck.outputs.needs_production == 'true'
         run: |
           python -m pip install --upgrade pip
           pip install --no-cache-dir torch torchaudio --index-url https://download.pytorch.org/whl/cpu
           pip install --no-cache-dir -e ".[voxcpm]"
 
       - name: Run Autonomous Paired KR+JP Production & YouTube Scheduling
+        if: steps.precheck.outputs.needs_production == 'true'
         run: |
           COUNT="1"
           MAX_BUF="5.0"

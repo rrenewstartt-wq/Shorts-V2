@@ -12,7 +12,16 @@ from shorts_v2.automation.factory import compute_buffer_days_remaining, run_auto
 from shorts_v2.config import load_config
 from shorts_v2.harness.publish import publish_episode_to_gdrive
 from shorts_v2.models import RenderArtifacts
-from shorts_v2.planning.planner import GEMINI_OPENAI_BASE_URL, resolve_llm_connection
+from shorts_v2.planning.planner import (
+    DEFAULT_OLLAMA_BASE_URL,
+    DEFAULT_OLLAMA_MODEL,
+    GEMINI_OPENAI_BASE_URL,
+    OPENROUTER_OPENAI_BASE_URL,
+    EpisodePlanner,
+    _extract_json_block,
+    is_local_ollama_url,
+    resolve_llm_connection,
+)
 from shorts_v2.youtube.drive_api import GoogleDriveApiClient
 from shorts_v2.youtube.ledger import YouTubeUploadLedger, YouTubeUploadRecord
 
@@ -54,29 +63,61 @@ def test_buffer_days_remaining_and_skip_when_full(tmp_path: Path, monkeypatch: p
     assert res[0].status == "skipped_buffer_full"
 
 
-def test_resolve_llm_connection_auto_routes_gemini_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_resolve_llm_connection_local_ollama_and_cloud_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     cfg = load_config()
     monkeypatch.delenv("LLM_BASE_URL", raising=False)
     monkeypatch.delenv("LLM_MODEL", raising=False)
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    monkeypatch.setenv("LLM_API_KEY", "AIzaSyDummyGeminiKey123")
 
+    # Local Ollama works with zero API key AND never gets hijacked by an AQ. key
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    monkeypatch.setenv("LLM_BASE_URL", DEFAULT_OLLAMA_BASE_URL)
+    key_ol, base_ol, model_ol = resolve_llm_connection(cfg)
+    assert key_ol == "ollama"
+    assert base_ol == DEFAULT_OLLAMA_BASE_URL
+    assert model_ol == DEFAULT_OLLAMA_MODEL
+    assert is_local_ollama_url(base_ol)
+
+    monkeypatch.setenv("LLM_API_KEY", "AQ.OldBlockedKey")
+    monkeypatch.setenv("LLM_MODEL", "gemma4:e4b")
+    key_ol2, base_ol2, model_ol2 = resolve_llm_connection(cfg)
+    assert base_ol2 == DEFAULT_OLLAMA_BASE_URL
+    assert model_ol2 == "gemma4:e4b"
+
+    # Without LLM_BASE_URL, cloud keys auto-route cleanly
+    monkeypatch.delenv("LLM_BASE_URL", raising=False)
+    monkeypatch.delenv("LLM_MODEL", raising=False)
+    monkeypatch.setenv("LLM_API_KEY", "AIzaSyDummyGeminiKey123")
     key, base_url, model = resolve_llm_connection(cfg)
     assert key == "AIzaSyDummyGeminiKey123"
     assert base_url == GEMINI_OPENAI_BASE_URL
     assert "gemini" in model
 
-    monkeypatch.setenv("LLM_API_KEY", "AQ.DummyVertexGeminiKey456")
-    key_aq, base_aq, model_aq = resolve_llm_connection(cfg)
-    assert key_aq == "AQ.DummyVertexGeminiKey456"
-    assert base_aq == GEMINI_OPENAI_BASE_URL
-    assert "gemini" in model_aq
+    monkeypatch.setenv("LLM_API_KEY", "sk-or-v1-dummy-openrouter")
+    key_or, base_or, model_or = resolve_llm_connection(cfg)
+    assert key_or == "sk-or-v1-dummy-openrouter"
+    assert base_or == OPENROUTER_OPENAI_BASE_URL
+    assert ":free" in model_or
 
     monkeypatch.setenv("LLM_API_KEY", "sk-dummy-openai-key")
     key2, base_url2, model2 = resolve_llm_connection(cfg)
     assert key2 == "sk-dummy-openai-key"
     assert "openai.com" in base_url2
     assert model2 == cfg.planning.model
+
+
+def test_local_llm_json_thought_stripping_and_enum_coercion() -> None:
+    raw = '<|channel>thought\nplanning...\n<channel|>```json\n{"approved": true, "comedy_score": 88}\n```'
+    parsed = _extract_json_block(raw)
+    assert parsed["approved"] is True
+    assert parsed["comedy_score"] == 88
+
+    assert EpisodePlanner._coerce_phase("build_up", 2) == "buildup"
+    assert EpisodePlanner._coerce_phase("reveal", 3) == "climax"
+    assert EpisodePlanner._coerce_role("narration", 1) == "narrator"
+    assert EpisodePlanner._coerce_sfx("boom_hit") == "punchline_hit"
+    assert EpisodePlanner._coerce_effect_type("zoom") == "zoom_in"
+    assert EpisodePlanner._coerce_effect_type("unknown_fx") is None
 
 
 def test_headless_drive_api_publish_creates_folder_and_upserts(

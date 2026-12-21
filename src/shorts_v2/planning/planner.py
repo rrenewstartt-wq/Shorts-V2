@@ -6,10 +6,13 @@ import base64
 import json
 import os
 import re
+from io import BytesIO
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
+from PIL import Image
 
 from shorts_v2.config import AppConfig
 from shorts_v2.models import (
@@ -36,45 +39,116 @@ from shorts_v2.utils.media import extract_keyframes, probe_media
 
 GEMINI_OPENAI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
 DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+OPENROUTER_OPENAI_BASE_URL = "https://openrouter.ai/api/v1"
+DEFAULT_OPENROUTER_MODEL = "google/gemma-4-31b-it:free"
+DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434/v1"
+DEFAULT_OLLAMA_MODEL = "gemma3:4b"
+
+
+def is_local_ollama_url(base_url: str) -> bool:
+    """Return True when `base_url` points to a local Ollama OpenAI-compatible server."""
+    raw = (base_url or "").strip()
+    if not raw:
+        return False
+    parsed = urlparse(raw)
+    host = (parsed.hostname or "").lower()
+    return host in {"127.0.0.1", "localhost", "::1", "0.0.0.0"} or parsed.port == 11434
+
+
+def unload_local_ollama_model(base_url: str, model_name: str) -> None:
+    """Best-effort unload of a local Ollama model so VoxCPM2 / Whisper get full runner RAM."""
+    if not is_local_ollama_url(base_url) or not model_name.strip():
+        return
+    parsed = urlparse(base_url)
+    origin = f"{parsed.scheme or 'http'}://{parsed.netloc}"
+    try:
+        httpx.post(
+            f"{origin}/api/generate",
+            json={"model": model_name, "keep_alive": 0},
+            timeout=15.0,
+        )
+    except Exception:
+        pass
 
 
 def resolve_llm_connection(cfg: AppConfig) -> tuple[str, str, str]:
-    """Resolve `(api_key, base_url, model)` supporting OpenAI-compatible & Google Gemini API keys."""
+    """Resolve `(api_key, base_url, model)` supporting local Ollama, OpenRouter, Gemini, and OpenAI."""
     api_key = os.getenv("LLM_API_KEY", "").strip() or os.getenv("GEMINI_API_KEY", "").strip()
     env_base = os.getenv("LLM_BASE_URL", "").strip()
     env_model = os.getenv("LLM_MODEL", "").strip()
+
+    if env_base:
+        if is_local_ollama_url(env_base):
+            return (api_key or "ollama"), env_base.rstrip("/"), (env_model or DEFAULT_OLLAMA_MODEL)
+        return api_key, env_base.rstrip("/"), (env_model or cfg.planning.model)
+
+    if api_key.startswith("sk-or-"):
+        return api_key, OPENROUTER_OPENAI_BASE_URL, (env_model or DEFAULT_OPENROUTER_MODEL)
+
     is_gemini_key = api_key.startswith(("AIza", "AQ.")) or (
         bool(os.getenv("GEMINI_API_KEY", "").strip()) and not os.getenv("LLM_API_KEY", "").strip()
     )
     if is_gemini_key:
-        base_url = env_base or GEMINI_OPENAI_BASE_URL
-        model = env_model or DEFAULT_GEMINI_MODEL
-    else:
-        base_url = env_base or cfg.planning.base_url
-        model = env_model or cfg.planning.model
-    return api_key, base_url.rstrip("/"), model
+        return api_key, GEMINI_OPENAI_BASE_URL, (env_model or DEFAULT_GEMINI_MODEL)
+
+    return api_key, cfg.planning.base_url.rstrip("/"), (env_model or cfg.planning.model)
 
 
-def _encode_image_data_url(path: str | Path) -> str:
-    raw = Path(path).read_bytes()
+def _sample_keyframes(keyframes: list[KeyframeInfo], max_count: int) -> list[KeyframeInfo]:
+    if len(keyframes) <= max_count or max_count <= 0:
+        return keyframes
+    if max_count == 1:
+        return [keyframes[0]]
+    idxs = [round(i * (len(keyframes) - 1) / (max_count - 1)) for i in range(max_count)]
+    picked: list[KeyframeInfo] = []
+    seen: set[int] = set()
+    for idx in idxs:
+        if idx not in seen:
+            seen.add(idx)
+            picked.append(keyframes[idx])
+    return picked
+
+
+def _encode_image_data_url(path: str | Path, max_dim: int = 0) -> str:
+    p = Path(path)
+    if max_dim > 0:
+        try:
+            with Image.open(p) as im:
+                im = im.convert("RGB")
+                im.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+                buf = BytesIO()
+                im.save(buf, format="JPEG", quality=78, optimize=True)
+                b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+                return f"data:image/jpeg;base64,{b64}"
+        except Exception:
+            pass
+    raw = p.read_bytes()
     b64 = base64.b64encode(raw).decode("ascii")
-    ext = Path(path).suffix.lower()
+    ext = p.suffix.lower()
     mime = "image/png" if ext == ".png" else "image/jpeg"
     return f"data:{mime};base64,{b64}"
 
 
 def _extract_json_block(text: str) -> dict[str, Any]:
-    cleaned = text.strip()
+    cleaned = (text or "").strip()
+    cleaned = re.sub(r"<\|channel>thought.*?<channel\|>", "", cleaned, flags=re.DOTALL)
+    cleaned = re.sub(r"<think>.*?</think>", "", cleaned, flags=re.DOTALL).strip()
     if cleaned.startswith("```"):
         cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
         cleaned = re.sub(r"\s*```$", "", cleaned)
     try:
-        return json.loads(cleaned)
+        parsed = json.loads(cleaned)
+        if isinstance(parsed, dict):
+            return parsed
     except json.JSONDecodeError:
-        match = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
-        if not match:
-            raise
-        return json.loads(match.group(0))
+        pass
+    match = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
+    if not match:
+        raise json.JSONDecodeError("No JSON object found in LLM output", cleaned, 0)
+    parsed = json.loads(match.group(0))
+    if not isinstance(parsed, dict):
+        raise json.JSONDecodeError("Top-level JSON value must be an object", cleaned, 0)
+    return parsed
 
 
 def _format_credit(candidate: RedditCandidate, cfg: AppConfig | None = None) -> CreditInfo:
@@ -180,6 +254,139 @@ class EpisodePlanner:
         )
         return plan
 
+    def _chat_completion_json(
+        self,
+        *,
+        api_key: str,
+        base_url: str,
+        model_name: str,
+        messages: list[dict[str, Any]],
+        temperature: float = 0.5,
+    ) -> dict[str, Any]:
+        """Call OpenAI-compatible Vision chat endpoint with local-Ollama CPU optimizations & JSON retry."""
+        local_ollama = is_local_ollama_url(base_url)
+        timeout = max(self.timeout_sec, 360.0) if local_ollama else self.timeout_sec
+        endpoint = f"{base_url}/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {api_key or 'ollama'}",
+            "Content-Type": "application/json",
+        }
+        base_payload: dict[str, Any] = {
+            "model": model_name,
+            "temperature": temperature,
+            "response_format": {"type": "json_object"},
+            "messages": messages,
+        }
+        if local_ollama and any(tok in model_name.lower() for tok in ("gemma4", "qwen3", "deepseek")):
+            base_payload["reasoning_effort"] = "none"
+
+        last_err: Exception | None = None
+        for attempt in range(2):
+            payload = dict(base_payload)
+            if attempt == 1:
+                payload["temperature"] = min(0.25, temperature)
+                payload["messages"] = list(messages) + [
+                    {
+                        "role": "user",
+                        "content": "Return ONLY a single valid JSON object matching the exact requested schema. No markdown fences or extra text.",
+                    }
+                ]
+            resp = httpx.post(endpoint, json=payload, headers=headers, timeout=timeout)
+            resp.raise_for_status()
+            raw_text = resp.json()["choices"][0]["message"]["content"]
+            try:
+                return _extract_json_block(raw_text)
+            except Exception as exc:
+                last_err = exc
+        assert last_err is not None
+        raise last_err
+
+    @staticmethod
+    def _coerce_phase(raw_val: Any, idx: int) -> str:
+        val = str(raw_val or "").strip().lower().replace("-", "_").replace(" ", "_")
+        aliases = {
+            "hook": "hook",
+            "intro": "hook",
+            "opening": "hook",
+            "buildup": "buildup",
+            "build_up": "buildup",
+            "setup": "buildup",
+            "development": "buildup",
+            "climax": "climax",
+            "punchline": "climax",
+            "reveal": "climax",
+            "twist": "climax",
+            "payoff": "climax",
+            "reaction": "reaction",
+            "takeaway": "takeaway",
+            "outro": "takeaway",
+            "ending": "takeaway",
+            "cta": "takeaway",
+        }
+        if val in aliases:
+            return aliases[val]
+        defaults = ["hook", "buildup", "climax", "takeaway"]
+        return defaults[min(max(idx - 1, 0), len(defaults) - 1)]
+
+    @staticmethod
+    def _coerce_role(raw_val: Any, idx: int) -> str:
+        val = str(raw_val or "").strip().lower().replace("-", "_").replace(" ", "_")
+        aliases = {
+            "narrator": "narrator",
+            "narration": "narrator",
+            "host": "narrator",
+            "dialogue": "dialogue",
+            "inner_thought": "inner_thought",
+            "thought": "inner_thought",
+            "monologue": "inner_thought",
+            "punchline": "punchline",
+            "climax": "punchline",
+            "cta": "cta",
+            "ending": "cta",
+            "outro": "cta",
+        }
+        if val in aliases:
+            return aliases[val]
+        defaults = ["narrator", "inner_thought", "punchline", "cta"]
+        return defaults[min(max(idx - 1, 0), len(defaults) - 1)]
+
+    @staticmethod
+    def _coerce_sfx(raw_val: Any) -> str:
+        val = str(raw_val or "").strip().lower().replace("-", "_").replace(" ", "_")
+        valid = {"none", "pop", "whoosh", "freeze_stop", "punchline_hit"}
+        if val in valid:
+            return val
+        if "whoosh" in val or "swoosh" in val:
+            return "whoosh"
+        if "freeze" in val or "stop" in val or "record" in val:
+            return "freeze_stop"
+        if "hit" in val or "boom" in val or "punch" in val or "slam" in val or "crash" in val:
+            return "punchline_hit"
+        if "pop" in val or "ding" in val or "boing" in val:
+            return "pop"
+        return "none"
+
+    @staticmethod
+    def _coerce_effect_type(raw_val: Any) -> str | None:
+        val = str(raw_val or "").strip().lower().replace("-", "_").replace(" ", "_")
+        aliases = {
+            "zoom_in": "zoom_in",
+            "zoom": "zoom_in",
+            "punch_zoom": "zoom_in",
+            "freeze_frame": "freeze_frame",
+            "freeze": "freeze_frame",
+            "callout_arrow": "callout_arrow",
+            "arrow": "callout_arrow",
+            "callout_circle": "callout_circle",
+            "circle": "callout_circle",
+            "thought_bubble": "thought_bubble",
+            "bubble": "thought_bubble",
+            "reaction_badge": "reaction_badge",
+            "badge": "reaction_badge",
+            "stamp": "reaction_badge",
+        }
+        return aliases.get(val)
+
     def _plan_with_llm(
         self,
         candidate: RedditCandidate,
@@ -190,98 +397,164 @@ class EpisodePlanner:
         episode_id_override: str | None = None,
     ) -> EpisodePlan:
         _, base_url, model_name = resolve_llm_connection(self.cfg)
+        local_ollama = is_local_ollama_url(base_url)
+        used_kfs = _sample_keyframes(keyframes, 4) if local_ollama else keyframes
+        max_dim = 512 if local_ollama else 0
+
         system_prompt = get_director_system_prompt(self.cfg)
         user_prompt = build_director_user_prompt(
-            candidate, duration_sec, keyframes, self.cfg, feedback=feedback
+            candidate, duration_sec, used_kfs, self.cfg, feedback=feedback
         )
         content: list[dict[str, Any]] = [{"type": "text", "text": user_prompt}]
-        for kf in keyframes:
+        for kf in used_kfs:
             content.append(
                 {
                     "type": "image_url",
                     "image_url": {
-                        "url": _encode_image_data_url(kf.image_path),
+                        "url": _encode_image_data_url(kf.image_path, max_dim=max_dim),
                         "detail": "low",
                     },
                 }
             )
 
-        endpoint = f"{base_url}/chat/completions"
-        payload = {
-            "model": model_name,
-            "temperature": 0.72,
-            "response_format": {"type": "json_object"},
-            "messages": [
+        data = self._chat_completion_json(
+            api_key=api_key,
+            base_url=base_url,
+            model_name=model_name,
+            messages=[
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": content},
             ],
-        }
-        headers = {
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        }
-        resp = httpx.post(endpoint, json=payload, headers=headers, timeout=self.timeout_sec)
-        resp.raise_for_status()
-        raw_text = resp.json()["choices"][0]["message"]["content"]
-        data = _extract_json_block(raw_text)
+            temperature=0.72,
+        )
         self.last_suggested_slug = _sanitize_slug(str(data.get("slug", "")))
 
         credit = _format_credit(candidate, self.cfg)
         is_jp = (self.cfg.planning.default_language or "ko").strip().lower().startswith("ja")
-        top_raw = data.get("top_banner", {})
+        top_raw = data.get("top_banner") if isinstance(data.get("top_banner"), dict) else {}
         top_banner = TopBanner(
             line1=str(
-                top_raw.get("line1", "最後まで見たら爆笑確定" if is_jp else "끝까지 보면 절대 못 참는")
+                top_raw.get("line1") or ("最後まで見たら爆笑確定" if is_jp else "끝까지 보면 절대 못 참는")
             ).strip(),
             line2=str(
-                top_raw.get("line2", "1秒後の予想外すぎるオチ" if is_jp else "해외 레전드 반전 상황")
+                top_raw.get("line2") or ("1秒後の予想外すぎるオチ" if is_jp else "해외 레전드 반전 상황")
             ).strip(),
             line1_color=self.cfg.render.top_line1_color,
             line2_color=self.cfg.render.top_line2_color,
         )
 
-        blur_zones = [BlurZone.model_validate(z) for z in data.get("blur_zones", [])]
+        blur_zones: list[BlurZone] = []
+        for z in data.get("blur_zones") or []:
+            if not isinstance(z, dict):
+                continue
+            try:
+                blur_zones.append(BlurZone.model_validate(z))
+            except Exception:
+                continue
+
+        raw_beats = [b for b in (data.get("beats") or []) if isinstance(b, dict)]
+        if not raw_beats:
+            raise ValueError("LLM response contained zero valid beats.")
+        seg_len = max(0.5, duration_sec / max(1, len(raw_beats)))
+
         beats: list[Beat] = []
-        for idx, raw_beat in enumerate(data.get("beats", []), start=1):
-            raw_beat = dict(raw_beat)
-            raw_beat["index"] = idx
-            role_val = raw_beat.get("role", "narrator")
-            if not raw_beat.get("voice_style"):
-                raw_beat["voice_style"] = self.cfg.voice.role_style_prompts.get(
+        for idx, raw_beat in enumerate(raw_beats, start=1):
+            rb = dict(raw_beat)
+            rb["index"] = idx
+            rb["phase"] = self._coerce_phase(rb.get("phase"), idx)
+            role_val = self._coerce_role(rb.get("role"), idx)
+            rb["role"] = role_val
+            rb["sfx"] = self._coerce_sfx(rb.get("sfx"))
+            if not rb.get("voice_style"):
+                rb["voice_style"] = self.cfg.voice.role_style_prompts.get(
                     role_val,
                     self.cfg.voice.role_style_prompts["narrator"],
                 )
-            # Clamp effect fields safely inside Pydantic bounds
-            fixed_fx = []
-            for fx in raw_beat.get("effects") or []:
-                fx = dict(fx)
-                fx["target_x"] = max(0.05, min(0.95, float(fx.get("target_x", 0.5))))
-                fx["target_y"] = max(0.05, min(0.95, float(fx.get("target_y", 0.45))))
-                fx["zoom_factor"] = max(1.0, min(2.0, float(fx.get("zoom_factor", 1.2))))
-                fx["freeze_hold_sec"] = max(0.3, min(4.0, float(fx.get("freeze_hold_sec", 1.0))))
-                fx["radius_px"] = max(40, min(320, int(fx.get("radius_px", 105))))
-                fixed_fx.append(fx)
-            raw_beat["effects"] = fixed_fx
-            if raw_beat.get("subtitle_chunks") and not raw_beat.get("subtitle_text"):
-                raw_beat["subtitle_text"] = "\n".join(str(c) for c in raw_beat["subtitle_chunks"])
-            beats.append(Beat.model_validate(raw_beat))
+            default_start = round((idx - 1) * seg_len, 2)
+            default_end = round(min(duration_sec, idx * seg_len), 2)
+            try:
+                s_start = float(rb.get("source_start", default_start))
+            except (TypeError, ValueError):
+                s_start = default_start
+            try:
+                s_end = float(rb.get("source_end", default_end))
+            except (TypeError, ValueError):
+                s_end = default_end
+            if s_end <= s_start + 0.15:
+                s_start, s_end = default_start, max(default_start + 0.4, default_end)
+            rb["source_start"] = max(0.0, s_start)
+            rb["source_end"] = max(rb["source_start"] + 0.2, s_end)
+            try:
+                rb["speed"] = max(0.6, min(1.8, float(rb.get("speed", 1.0))))
+            except (TypeError, ValueError):
+                rb["speed"] = 1.0
+            rb["keep_source_audio"] = bool(rb.get("keep_source_audio", False))
+            rb["narration_text"] = str(rb.get("narration_text") or "").strip()
+            override = rb.get("tts_reading_override")
+            rb["tts_reading_override"] = str(override).strip() if isinstance(override, str) and override.strip() else None
 
-        yt_raw = data.get("youtube", {})
+            raw_chunks = rb.get("subtitle_chunks")
+            if isinstance(raw_chunks, list):
+                chunks = [str(c).strip() for c in raw_chunks if str(c).strip()]
+            else:
+                chunks = []
+            sub_txt = str(rb.get("subtitle_text") or "").strip()
+            if chunks and not sub_txt:
+                sub_txt = "\n".join(chunks[:2])
+            elif sub_txt and not chunks:
+                chunks = [line.strip() for line in sub_txt.splitlines() if line.strip()][:2]
+            rb["subtitle_text"] = sub_txt or rb["narration_text"][:28]
+            rb["subtitle_chunks"] = chunks or [rb["subtitle_text"]]
+
+            fixed_fx = []
+            for fx in rb.get("effects") or []:
+                if not isinstance(fx, dict):
+                    continue
+                fx_type = self._coerce_effect_type(fx.get("type"))
+                if not fx_type:
+                    continue
+                fixed_fx.append(
+                    {
+                        "type": fx_type,
+                        "target_x": max(0.05, min(0.95, float(fx.get("target_x", 0.5)))),
+                        "target_y": max(0.05, min(0.95, float(fx.get("target_y", 0.45)))),
+                        "zoom_factor": max(1.0, min(2.0, float(fx.get("zoom_factor", 1.2)))),
+                        "freeze_hold_sec": max(0.3, min(4.0, float(fx.get("freeze_hold_sec", 1.0)))),
+                        "radius_px": max(40, min(320, int(float(fx.get("radius_px", 105))))),
+                        "label": str(fx.get("label") or "").strip()[:16],
+                        "color": str(fx.get("color") or "#FFE600").strip(),
+                    }
+                )
+            rb["effects"] = fixed_fx
+            beats.append(Beat.model_validate(rb))
+
+        # Guarantee monotonic zero-repeat clip timeline across all beats
+        prev_end = 0.0
+        for idx, b in enumerate(beats):
+            if b.source_start < prev_end - 0.05 or b.source_end <= b.source_start + 0.15:
+                seg = max(0.3, duration_sec / max(1, len(beats)))
+                b.source_start = round(idx * seg, 2)
+                b.source_end = round(min(duration_sec, (idx + 1) * seg), 2)
+            prev_end = b.source_end
+
+        yt_raw = data.get("youtube") if isinstance(data.get("youtube"), dict) else {}
         default_tags = (
             ["#shorts", "#面白動画", "#ハプニング", "#爆笑", "#ハニ笑"]
             if is_jp
             else ["#shorts", "#유머", "#웃긴영상", "#반전", "#허니잼유머"]
         )
+        raw_tags = yt_raw.get("hashtags")
+        tags = [str(t).strip() for t in raw_tags if str(t).strip()] if isinstance(raw_tags, list) else []
         yt = YouTubeMetadata(
-            title=str(yt_raw.get("title", f"{top_banner.line1} {top_banner.line2} #shorts")).strip(),
+            title=str(yt_raw.get("title") or f"{top_banner.line1} {top_banner.line2} #shorts").strip(),
             description=_append_attribution_footer(
-                str(yt_raw.get("description", data.get("concept_summary", ""))),
+                str(yt_raw.get("description") or data.get("concept_summary") or ""),
                 credit,
                 self.cfg,
             ),
-            hashtags=list(yt_raw.get("hashtags") or default_tags),
+            hashtags=tags or default_tags,
             pinned_comment=str(
-                yt_raw.get("pinned_comment", self.cfg.channel.closing_cta_default)
+                yt_raw.get("pinned_comment") or self.cfg.channel.closing_cta_default
             ).strip(),
         )
 
@@ -310,6 +583,10 @@ class EpisodePlanner:
         if not api_key:
             return {"approved": True, "score": 85, "reason": "no_llm_key_fallback"}
 
+        local_ollama = is_local_ollama_url(base_url)
+        used_kfs = _sample_keyframes(keyframes, 4) if local_ollama else keyframes[:6]
+        max_dim = 512 if local_ollama else 0
+
         prompt = (
             "You are a strict YouTube Shorts Viral Comedy & Copyright Safety Screener.\n"
             f"Candidate: platform={candidate.platform}, community={candidate.source_community or candidate.subreddit}, "
@@ -321,26 +598,27 @@ class EpisodePlanner:
             'Return pure JSON only: {"approved": true|false, "comedy_score": 0-100, "slug": "3_word_snake_slug", "reason": "concise reason"}'
         )
         content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
-        for kf in keyframes[:6]:
+        for kf in used_kfs:
             content.append(
-                {"type": "image_url", "image_url": {"url": _encode_image_data_url(kf.image_path), "detail": "low"}}
+                {
+                    "type": "image_url",
+                    "image_url": {"url": _encode_image_data_url(kf.image_path, max_dim=max_dim), "detail": "low"},
+                }
             )
-        resp = httpx.post(
-            f"{base_url}/chat/completions",
-            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-            json={
-                "model": model_name,
-                "temperature": 0.2,
-                "response_format": {"type": "json_object"},
-                "messages": [{"role": "user", "content": content}],
-            },
-            timeout=self.timeout_sec,
+        res = self._chat_completion_json(
+            api_key=api_key,
+            base_url=base_url,
+            model_name=model_name,
+            messages=[{"role": "user", "content": content}],
+            temperature=0.2,
         )
-        resp.raise_for_status()
-        res = _extract_json_block(resp.json()["choices"][0]["message"]["content"])
+        try:
+            score = int(float(res.get("comedy_score", 0)))
+        except (TypeError, ValueError):
+            score = 0
         return {
-            "approved": bool(res.get("approved", False)) and int(res.get("comedy_score", 0)) >= 75,
-            "score": int(res.get("comedy_score", 0)),
+            "approved": bool(res.get("approved", False)) and score >= 75,
+            "score": score,
             "slug": _sanitize_slug(str(res.get("slug", ""))),
             "reason": str(res.get("reason", "")),
         }
@@ -356,6 +634,9 @@ class EpisodePlanner:
         api_key, base_url, model_name = resolve_llm_connection(self.cfg)
         if not api_key or not qa_frames_png.exists():
             return {"verdict": "PASS", "issues": [], "fix_instructions": ""}
+
+        local_ollama = is_local_ollama_url(base_url)
+        max_dim = 768 if local_ollama else 0
 
         is_jp = (self.cfg.planning.default_language or "ko").strip().lower().startswith("ja")
         lang_label = "Japanese (ハニ笑)" if is_jp else "Korean (허니잼유머)"
@@ -376,21 +657,21 @@ class EpisodePlanner:
         )
         content = [
             {"type": "text", "text": prompt},
-            {"type": "image_url", "image_url": {"url": _encode_image_data_url(qa_frames_png), "detail": "high"}},
-        ]
-        resp = httpx.post(
-            f"{base_url}/chat/completions",
-            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-            json={
-                "model": model_name,
-                "temperature": 0.1,
-                "response_format": {"type": "json_object"},
-                "messages": [{"role": "user", "content": content}],
+            {
+                "type": "image_url",
+                "image_url": {
+                    "url": _encode_image_data_url(qa_frames_png, max_dim=max_dim),
+                    "detail": "high" if not local_ollama else "low",
+                },
             },
-            timeout=self.timeout_sec,
+        ]
+        data = self._chat_completion_json(
+            api_key=api_key,
+            base_url=base_url,
+            model_name=model_name,
+            messages=[{"role": "user", "content": content}],
+            temperature=0.1,
         )
-        resp.raise_for_status()
-        data = _extract_json_block(resp.json()["choices"][0]["message"]["content"])
         verdict = str(data.get("verdict", "PASS")).strip().upper()
         return {
             "verdict": "PASS" if verdict == "PASS" else "FAIL",
